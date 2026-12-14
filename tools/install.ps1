@@ -27,7 +27,10 @@ $corlib = Join-Path $Game "BepInEx\unstripped_corlib"
 if (Test-Path $corlib) { Remove-Item $corlib -Recurse -Force }
 New-Item -ItemType Directory -Path $corlib | Out-Null
 $libs = "mscorlib","System","System.Core","System.Xml","System.Xml.Linq","System.Configuration",
-        "System.Data","System.Numerics","System.Runtime.Serialization","System.Drawing","Mono.Security","netstandard"
+        "System.Data","System.Numerics","System.Runtime.Serialization","System.Drawing","Mono.Security","netstandard",
+        # Newtonsoft.Json 13.0.2 in the game is stripped too; with the full System.dll its JObject fails
+        # VTable setup (TypeLoadException) and lobby creation/invites break. PEAK ships the same 13.0.2 unstripped.
+        "Newtonsoft.Json"
 foreach ($l in $libs) {
     $f = Join-Path $src.FullName "$l.dll"
     if (Test-Path $f) { Copy-Item $f $corlib } else { Write-Warning "Missing in source, skipped: $l.dll" }
