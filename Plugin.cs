@@ -22,7 +22,7 @@ namespace BongoCatChatLog
     {
         public const string Guid = "local.bongocat.chatlog";
         public const string Name = "Bongo Cat Chat Log";
-        public const string Version = "0.1.0";
+        public const string Version = "0.1.1";
 
         internal static Plugin Instance;
         internal static ManualLogSource Log;
@@ -34,6 +34,7 @@ namespace BongoCatChatLog
         private ConfigEntry<bool> _applyGameLanguageFilter;
         private ConfigEntry<float> _opacity;
         private ConfigEntry<int> _maxMessages;
+        private ConfigEntry<float> _mergeJoinSeconds;
 
         // ---- 狀態 ----
         private readonly List<ChatEntry> _entries = new List<ChatEntry>();
@@ -41,6 +42,8 @@ namespace BongoCatChatLog
         private SteamMultiplayer _hookedInstance;
         private Action<CSteamID, string> _busCallback;
         private ulong _lastLobbyId;
+        // 「加入房間」先不寫檔，等確定不會被下一筆合併掉（或逾時）才寫
+        private ChatEntry? _unwrittenJoin;
 
         // ---- UI ----
         private ChatWindow _window;
@@ -52,6 +55,7 @@ namespace BongoCatChatLog
             public ulong SenderId;
             public string Text;
             public bool IsSystem;
+            public bool IsLobbyJoin;
             public override string ToString() =>
                 IsSystem ? $"[{Time:HH:mm:ss}] --- {Text} ---" : $"[{Time:HH:mm:ss}] {Sender}: {Text}";
         }
@@ -73,6 +77,7 @@ namespace BongoCatChatLog
             _maxMessages = Config.Bind("Log", "MaxMessagesInMemory", 5000, "記憶體中最多保留幾則訊息（0 = 不限制）");
             _writeToFile = Config.Bind("Log", "WriteToFile", false, "同步寫入 BepInEx/logs/ChatHistory_yyyyMMdd.txt");
             _applyGameLanguageFilter = Config.Bind("Log", "ApplyGameLanguageFilter", true, "遊戲設定開啟髒話過濾時，紀錄也套用同一個過濾");
+            _mergeJoinSeconds = Config.Bind("Log", "MergeJoinSeconds", 5f, new ConfigDescription("幾秒內連續出現多筆「加入房間」時只保留最後一筆（0 = 不合併）", new AcceptableValueRange<float>(0f, 60f)));
 
             _busCallback = OnChatReceived;
 
@@ -92,6 +97,7 @@ namespace BongoCatChatLog
 
         private void OnDestroy()
         {
+            FlushUnwrittenJoin();
             Unhook();
         }
 
@@ -106,6 +112,9 @@ namespace BongoCatChatLog
             }
 
             TrackLobbyChanges();
+
+            if (_unwrittenJoin.HasValue && (DateTime.Now - _unwrittenJoin.Value.Time).TotalSeconds > _mergeJoinSeconds.Value)
+                FlushUnwrittenJoin();
 
             if (_toggleKey.Value.IsDown()) _window.Visible = !_window.Visible;
         }
@@ -219,13 +228,23 @@ namespace BongoCatChatLog
             catch { }
 
             if (current == _lastLobbyId) return;
-            if (current != 0) AddSystem($"加入房間 {current}");
+            if (current != 0) Append(new ChatEntry { Time = DateTime.Now, Text = $"加入房間 {current}", IsSystem = true, IsLobbyJoin = true });
             else if (_lastLobbyId != 0) AddSystem("離開房間");
             _lastLobbyId = current;
         }
 
         private void AddSystem(string text) =>
             Append(new ChatEntry { Time = DateTime.Now, Text = text, IsSystem = true });
+
+        // 上一筆也是「加入房間」且在合併時間內 → 新的這筆取代它（只保留最後一筆）
+        private bool ShouldReplaceLastJoin(ChatEntry e)
+        {
+            if (!e.IsLobbyJoin || _entries.Count == 0) return false;
+            float window = _mergeJoinSeconds.Value;
+            if (window <= 0) return false;
+            var last = _entries[_entries.Count - 1];
+            return last.IsLobbyJoin && (e.Time - last.Time).TotalSeconds <= window;
+        }
 
         private void AddEntry(ulong senderId, string sender, string text)
         {
@@ -238,24 +257,47 @@ namespace BongoCatChatLog
 
         private void Append(ChatEntry e)
         {
+            if (ShouldReplaceLastJoin(e))
+            {
+                _entries.RemoveAt(_entries.Count - 1);
+                _window?.RemoveLastLine();
+                _unwrittenJoin = null; // 被取代的那筆不寫檔
+            }
+            else
+            {
+                FlushUnwrittenJoin();
+            }
+
             _entries.Add(e);
             int max = _maxMessages.Value;
             if (max > 0 && _entries.Count > max) _entries.RemoveRange(0, _entries.Count - max);
             _window?.AddLine(e.ToString());
             UpdateTitle();
 
-            if (_writeToFile.Value)
+            if (e.IsLobbyJoin && _mergeJoinSeconds.Value > 0) _unwrittenJoin = e;
+            else WriteToFile(e);
+        }
+
+        private void FlushUnwrittenJoin()
+        {
+            if (!_unwrittenJoin.HasValue) return;
+            var e = _unwrittenJoin.Value;
+            _unwrittenJoin = null;
+            WriteToFile(e);
+        }
+
+        private void WriteToFile(ChatEntry e)
+        {
+            if (!_writeToFile.Value) return;
+            try
             {
-                try
-                {
-                    var path = Path.Combine(Paths.BepInExRootPath, "logs", $"ChatHistory_{DateTime.Now:yyyyMMdd}.txt");
-                    Directory.CreateDirectory(Path.GetDirectoryName(path));
-                    File.AppendAllText(path, e + Environment.NewLine, Encoding.UTF8);
-                }
-                catch (Exception ex)
-                {
-                    Log.LogWarning($"寫入紀錄檔失敗: {ex.Message}");
-                }
+                var path = Path.Combine(Paths.BepInExRootPath, "logs", $"ChatHistory_{e.Time:yyyyMMdd}.txt");
+                Directory.CreateDirectory(Path.GetDirectoryName(path));
+                File.AppendAllText(path, e + Environment.NewLine, Encoding.UTF8);
+            }
+            catch (Exception ex)
+            {
+                Log.LogWarning($"寫入紀錄檔失敗: {ex.Message}");
             }
         }
     }

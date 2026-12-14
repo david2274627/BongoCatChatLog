@@ -45,6 +45,12 @@ The game build is heavily stripped:
 dotnet build -c Release -p:GameDir="D:\Game\SteamLibrary\steamapps\common\BongoCat"
 ```
 Output `bin/Release/net472/BongoCatChatLog.dll` -> `BepInEx/plugins/`.
+The user's PC has no .NET SDK, only VS Build Tools 18: compile with
+`...\BuildTools\MSBuild\Current\Bin\Roslyn\csc.exe -noconfig -nostdlib+ -target:library -langversion:latest`
+referencing `BepInEx\unstripped_corlib\{mscorlib,System,System.Core,netstandard}.dll`, `BepInEx\core\{BepInEx,0Harmony}.dll`
+and the same `Managed` DLLs as the csproj.
+`tools/install.ps1` auto-detects Bongo Cat / PEAK from Steam `libraryfolders.vdf`; `-Uninstall` clears
+`dll_search_path_override` and renames `winhttp.dll` -> `winhttp.dll.off` (files are kept).
 User's machine: game at `D:\Game\SteamLibrary\steamapps\common\BongoCat`, PEAK at
 `D:\Game\SteamLibrary\steamapps\common\PEAK`, BepInEx 5.4.23.6.
 
