@@ -1,10 +1,13 @@
-# Bongo Cat 聊天紀錄插件安裝腳本（Windows PowerShell）
-# 用法：在 PowerShell 執行
+# BongoCatChatLog installer (Windows PowerShell 5.1+). ASCII only on purpose:
+# PowerShell 5.1 reads BOM-less UTF-8 scripts in the system code page, which breaks non-ASCII strings.
+#
+# Usage (close Bongo Cat first):
+#   powershell -ExecutionPolicy Bypass -File .\install.ps1
 #   powershell -ExecutionPolicy Bypass -File .\install.ps1 -Game "D:\...\BongoCat" -Peak "D:\...\PEAK" -Plugin ".\BongoCatChatLog.dll"
 #
-# Bongo Cat (Unity 6000.2.8) 出貨時把 mscorlib 等系統函式庫精簡過，BepInEx 會一啟動就當掉。
-# 這個腳本從同樣是 Unity 6 / Windows / Mono 的遊戲（例如 PEAK）複製完整版系統函式庫，
-# 放到 BepInEx\unstripped_corlib，並設定 doorstop 優先讀取那裡。
+# Bongo Cat (Unity 6000.2.8) ships a stripped mscorlib, which makes BepInEx crash on start.
+# This copies the full Windows class libraries from another Unity 6 / Windows / Mono game (PEAK)
+# into BepInEx\unstripped_corlib and points doorstop at them.
 param(
     [string]$Game = "D:\Game\SteamLibrary\steamapps\common\BongoCat",
     [string]$Peak = "D:\Game\SteamLibrary\steamapps\common\PEAK",
@@ -13,13 +16,13 @@ param(
 $ErrorActionPreference = "Stop"
 
 if (Get-Process -Name BongoCat -ErrorAction SilentlyContinue) {
-    throw "請先關閉 Bongo Cat 再執行。"
+    throw "Please close Bongo Cat first."
 }
-if (-not (Test-Path "$Game\BongoCat.exe")) { throw "找不到 $Game\BongoCat.exe" }
-$src = Get-ChildItem "$Peak\*_Data\Managed" -Directory | Select-Object -First 1
-if (-not $src) { throw "找不到 $Peak 的 Managed 資料夾" }
+if (-not (Test-Path (Join-Path $Game "BongoCat.exe"))) { throw "BongoCat.exe not found in: $Game" }
+$src = Get-ChildItem (Join-Path $Peak "*_Data\Managed") -Directory -ErrorAction SilentlyContinue | Select-Object -First 1
+if (-not $src) { throw "Managed folder not found in: $Peak" }
 
-# 1. 完整版系統函式庫
+# 1. Full (unstripped) Windows class libraries
 $corlib = Join-Path $Game "BepInEx\unstripped_corlib"
 if (Test-Path $corlib) { Remove-Item $corlib -Recurse -Force }
 New-Item -ItemType Directory -Path $corlib | Out-Null
@@ -27,26 +30,36 @@ $libs = "mscorlib","System","System.Core","System.Xml","System.Xml.Linq","System
         "System.Data","System.Numerics","System.Runtime.Serialization","System.Drawing","Mono.Security","netstandard"
 foreach ($l in $libs) {
     $f = Join-Path $src.FullName "$l.dll"
-    if (Test-Path $f) { Copy-Item $f $corlib } else { Write-Warning "來源缺少 $l.dll（略過）" }
+    if (Test-Path $f) { Copy-Item $f $corlib } else { Write-Warning "Missing in source, skipped: $l.dll" }
 }
-Write-Host "已複製完整版系統函式庫到 $corlib"
+Write-Host "[1/4] Copied full class libraries to $corlib"
 
-# 2. doorstop 設定
+# 2. doorstop config
 $ini = Join-Path $Game "doorstop_config.ini"
-$text = Get-Content $ini -Raw -Encoding UTF8
+$text = [System.IO.File]::ReadAllText($ini)
 $text = [regex]::Replace($text, '(?m)^dll_search_path_override\s*=.*$', 'dll_search_path_override = BepInEx\unstripped_corlib')
-Set-Content $ini $text -Encoding UTF8 -NoNewline
-Write-Host "已設定 doorstop_config.ini"
+[System.IO.File]::WriteAllText($ini, $text)
+Write-Host "[2/4] Updated doorstop_config.ini"
 
-# 3. 啟用 BepInEx（若先前把 winhttp.dll 改名停用）
+# 3. Re-enable BepInEx if winhttp.dll was renamed
 $off = Join-Path $Game "winhttp.dll.off"
-if ((Test-Path $off) -and -not (Test-Path "$Game\winhttp.dll")) { Rename-Item $off "winhttp.dll"; Write-Host "已重新啟用 winhttp.dll" }
+if ((Test-Path $off) -and -not (Test-Path (Join-Path $Game "winhttp.dll"))) {
+    Rename-Item $off "winhttp.dll"
+    Write-Host "[3/4] Re-enabled winhttp.dll"
+} else {
+    Write-Host "[3/4] winhttp.dll already enabled"
+}
 
-# 4. 安裝插件
+# 4. Install plugin
 $plugins = Join-Path $Game "BepInEx\plugins"
 New-Item -ItemType Directory -Path $plugins -Force | Out-Null
-if (Test-Path $Plugin) { Copy-Item $Plugin $plugins -Force; Write-Host "已安裝插件到 $plugins" }
-else { Write-Warning "找不到插件 $Plugin，只完成 BepInEx 修正" }
+if (Test-Path $Plugin) {
+    Copy-Item $Plugin $plugins -Force
+    Write-Host "[4/4] Installed plugin to $plugins"
+} else {
+    Write-Warning "Plugin not found: $Plugin (BepInEx fix done, plugin skipped)"
+}
 
-Write-Host "`n完成。開遊戲後檢查 $Game\BepInEx\LogOutput.log，進多人房間按 F8。"
-Write-Host "要停用：把 winhttp.dll 改名為 winhttp.dll.off"
+Write-Host ""
+Write-Host "Done. Start the game, then check BepInEx\LogOutput.log. Join a multiplayer room and press F8."
+Write-Host "To disable all mods: rename winhttp.dll to winhttp.dll.off"
