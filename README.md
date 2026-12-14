@@ -38,10 +38,10 @@ Steam 版《Bongo Cat》的 BepInEx 5 插件：把多人連線（Meowtiplayer）
 ## 安裝
 
 1. 下載 [BepInEx 5.4.x x64](https://github.com/BepInEx/BepInEx/releases)（`BepInEx_win_x64_5.4.23.x.zip`），解壓到遊戲資料夾（和 `BongoCat.exe` 同一層），先開一次遊戲再關掉，讓它產生 `BepInEx/plugins`、`BepInEx/config`。
-2. **這款遊戲（Unity 6000.2.8）的 `mscorlib.dll` 被精簡過，只裝 BepInEx 會讓遊戲一啟動就當掉**（`Player.log` 停在 `Doorstop.Entrypoint:Start`）。請補上未精簡的 corlib：
-   - 下載 <https://unity.bepinex.dev/corlibs/6000.2.8.zip>（版本要和 `BongoCat.exe` 的檔案版本一致；遊戲更新後要換對應版本）
-   - 解壓到 `BongoCat\BepInEx\unstripped_corlib\`
-   - 編輯 `doorstop_config.ini`，把 `dll_search_path_override =` 改成 `dll_search_path_override = BepInEx\unstripped_corlib`
+2. **這款遊戲（Unity 6000.2.8）的 `mscorlib.dll` 被精簡過，只裝 BepInEx 會讓遊戲一啟動就當掉**（`Player.log` 停在 `Doorstop.Entrypoint:Start`）。需要補上**Windows 版**的完整系統函式庫：
+   - ⚠️ 不要用 unity.bepinex.dev/corlibs 的 6000.2.8.zip：那份是 Linux 版（會出現 `DllNotFoundException: System.Native`，遊戲讀不到 Steam 資料）。
+   - 可以從同樣是 Unity 6 / Windows / Mono 的遊戲（例如 PEAK）借用：兩者的 Mono runtime 相同、`mono_corlib_version` 相同（`1A5E0066-58DC-428A-B21C-0AD6CDAE2789`），BepInEx 所需的 API 全部存在。
+   - 執行 `tools/install.ps1` 會自動複製到 `BepInEx\unstripped_corlib\` 並設定 `doorstop_config.ini` 的 `dll_search_path_override`。
 3. 建置本專案（見下方），把 `BongoCatChatLog.dll` 放到 `BepInEx/plugins/`。
 4. 開遊戲、進入多人房間，按 `F8`。
 
