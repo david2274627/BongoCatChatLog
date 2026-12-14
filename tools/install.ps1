@@ -3,23 +3,37 @@
 #
 # Usage (close Bongo Cat first):
 #   powershell -ExecutionPolicy Bypass -File .\install.ps1
-#   powershell -ExecutionPolicy Bypass -File .\install.ps1 -Game "D:\...\BongoCat" -Peak "D:\...\PEAK" -Plugin ".\BongoCatChatLog.dll"
+#   powershell -ExecutionPolicy Bypass -File .\install.ps1 -CorlibSource "D:\...\<SomeGame>_Data\Managed"
+#   powershell -ExecutionPolicy Bypass -File .\install.ps1 -Game "D:\...\BongoCat" -Plugin ".\BongoCatChatLog.dll"
 #   powershell -ExecutionPolicy Bypass -File .\install.ps1 -Uninstall
 #
-# Bongo Cat (Unity 6000.2.8) ships a stripped mscorlib, which makes BepInEx crash on start.
-# This copies the full Windows class libraries from another Unity 6 / Windows / Mono game (PEAK)
-# into BepInEx\unstripped_corlib and points doorstop at them. PEAK must be installed separately.
+# Bongo Cat (Unity 6000.2.8) ships stripped .NET class libraries, which makes BepInEx crash on start.
+# This copies the full (unstripped) Windows class libraries that ship with other Unity 6000.x /
+# Windows / Mono games into BepInEx\unstripped_corlib and points doorstop at them.
+# Nothing third-party is bundled; the files come from your own PC. Source, in this order:
+#   1. -CorlibSource <folder>   any game's <Name>_Data\Managed folder (or a folder with the DLLs)
+#   2. corlib\ or tools\corlib\ next to this script (DLLs you copied there yourself)
+#   3. automatic search of every Steam library: steamapps\common\*\*_Data\Managed
+# A source is used only if it passes Test-CorlibSource (full Windows build, same Mono corlib version,
+# all DLLs present). Automatic search prefers the Unity version closest to Bongo Cat's.
 #
 # -Uninstall clears dll_search_path_override in doorstop_config.ini and renames winhttp.dll to
 # winhttp.dll.off, so the game starts exactly as without BepInEx. Files are left in place;
 # run the installer again to turn everything back on.
 param(
     [string]$Game = "",
-    [string]$Peak = "",
+    [string]$CorlibSource = "",
     [string]$Plugin = (Join-Path $PSScriptRoot "BongoCatChatLog.dll"),
     [switch]$Uninstall
 )
 $ErrorActionPreference = "Stop"
+
+# Full class libraries to copy. Newtonsoft.Json is included because the game's copy is stripped too:
+# with the full System.dll its JObject fails VTable setup (TypeLoadException) and lobby creation and
+# invites break. A full Newtonsoft.Json 13.0.x (AssemblyVersion 13.0.0.0) fixes it.
+$Libs = "mscorlib","System","System.Core","System.Xml","System.Xml.Linq","System.Configuration",
+        "System.Data","System.Numerics","System.Runtime.Serialization","System.Drawing","Mono.Security",
+        "netstandard","Newtonsoft.Json"
 
 function Fail([string]$msg) {
     Write-Host ""
@@ -47,14 +61,67 @@ function Get-SteamCommonDirs {
         }
         $dirs.Add((Join-Path $r "steamapps\common"))
     }
-    $dirs.Add("D:\Game\SteamLibrary\steamapps\common")
     return $dirs | Sort-Object -Unique | Where-Object { Test-Path $_ }
 }
 
-function Find-SteamGame([string]$folder, [string]$exe) {
+function Find-BongoCat {
     foreach ($d in Get-SteamCommonDirs) {
-        $g = Join-Path $d $folder
-        if (Test-Path (Join-Path $g $exe)) { return $g }
+        $g = Join-Path $d "BongoCat"
+        if (Test-Path (Join-Path $g "BongoCat.exe")) { return $g }
+    }
+    return ""
+}
+
+function Test-BytesContain([byte[]]$bytes, [string]$needle) {
+    $latin1 = [System.Text.Encoding]::GetEncoding(28591)
+    $hay = $latin1.GetString($bytes)
+    foreach ($enc in [System.Text.Encoding]::ASCII, [System.Text.Encoding]::Unicode) {
+        if ($hay.IndexOf($latin1.GetString($enc.GetBytes($needle)), [System.StringComparison]::Ordinal) -ge 0) { return $true }
+    }
+    return $false
+}
+
+# GUID strings in a mscorlib.dll, minus the fixed COM ones. One of them is Mono's corlib version
+# (mono_corlib_version); the runtime only works with a corlib that carries the same value.
+function Get-CorlibIds([string]$path) {
+    $s = [System.Text.Encoding]::Unicode.GetString([System.IO.File]::ReadAllBytes($path))
+    return @([regex]::Matches($s, '[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}') |
+             ForEach-Object { $_.Value } | Where-Object { $_ -notlike '*-C000-000000000046' } | Sort-Object -Unique)
+}
+
+# Unity version (e.g. 6000.2.8) of the game that owns a <Name>_Data\Managed folder, or "".
+function Get-UnityVersion([string]$managed) {
+    $root = Split-Path (Split-Path $managed -Parent) -Parent
+    $up = Join-Path $root "UnityPlayer.dll"
+    if (Test-Path $up) { return [string](Get-Item $up).VersionInfo.FileVersion }
+    return ""
+}
+
+# Returns "" when $dir is a usable source, otherwise the reason it is not.
+function Test-CorlibSource([string]$dir) {
+    if (-not (Test-Path $dir -PathType Container)) { return "folder does not exist" }
+    $missing = @($Libs | Where-Object { -not (Test-Path (Join-Path $dir "$_.dll")) })
+    if ($missing.Count -gt 0) { return "missing: " + (($missing | ForEach-Object { "$_.dll" }) -join ", ") }
+
+    $ms = Get-Item (Join-Path $dir "mscorlib.dll")
+    if ($ms.Length -le 4MB) {
+        return ("mscorlib.dll is only {0:N1} MB (must be > 4 MB): this is a stripped build" -f ($ms.Length / 1MB))
+    }
+    if (Test-BytesContain ([System.IO.File]::ReadAllBytes($ms.FullName)) "System.Native") {
+        return "mscorlib.dll references System.Native: this is a Linux build, not Windows"
+    }
+    if ($script:GameCorlibIds.Count -gt 0) {
+        $ids = Get-CorlibIds $ms.FullName
+        $lack = @($script:GameCorlibIds | Where-Object { $ids -notcontains $_ })
+        if ($lack.Count -gt 0) { return "mscorlib.dll is for a different Mono runtime (corlib version $($lack -join ', ') not found)" }
+    }
+
+    $nj = Get-Item (Join-Path $dir "Newtonsoft.Json.dll")
+    $ver = $nj.VersionInfo.FileVersion
+    if (-not $ver) { $ver = [System.Reflection.AssemblyName]::GetAssemblyName($nj.FullName).Version.ToString() }
+    if ($ver -notmatch '^13\.0\.') { return "Newtonsoft.Json.dll is version $ver (need 13.0.x)" }
+    if ($nj.Length -le 600KB) {
+        return ("Newtonsoft.Json.dll is only {0:N0} KB (must be > 600 KB): this is a stripped build" -f ($nj.Length / 1KB))
     }
     return ""
 }
@@ -64,7 +131,7 @@ if (Get-Process -Name BongoCat -ErrorAction SilentlyContinue) {
 }
 
 # ---------- Bongo Cat ----------
-if (-not $Game) { $Game = Find-SteamGame "BongoCat" "BongoCat.exe" }
+if (-not $Game) { $Game = Find-BongoCat }
 if (-not $Game -or -not (Test-Path (Join-Path $Game "BongoCat.exe"))) {
     Fail ("BongoCat.exe not found" + $(if ($Game) { " in: $Game" } else { " in any Steam library." }) +
           "`n       Pass the game folder:  -Game `"D:\...\steamapps\common\BongoCat`"")
@@ -76,6 +143,14 @@ if (-not (Test-Path $ini)) {
           "       start the game once, close it, then run this script again.")
 }
 Write-Host "Bongo Cat: $Game"
+$gameManaged = Get-ChildItem (Join-Path $Game "*_Data\Managed") -Directory -ErrorAction SilentlyContinue | Select-Object -First 1
+$script:GameCorlibIds = @()
+$GameUnity = ""
+if ($gameManaged) {
+    $GameUnity = Get-UnityVersion $gameManaged.FullName
+    $gm = Join-Path $gameManaged.FullName "mscorlib.dll"
+    if (Test-Path $gm) { $script:GameCorlibIds = Get-CorlibIds $gm }
+}
 
 function Set-SearchPathOverride([string]$value) {
     $text = [System.IO.File]::ReadAllText($ini)
@@ -110,39 +185,69 @@ if ($Uninstall) {
     exit 0
 }
 
-# ---------- PEAK (source of the full class libraries) ----------
-if (-not $Peak) { $Peak = Find-SteamGame "PEAK" "PEAK.exe" }
-$src = $null
-if ($Peak) {
-    $src = Get-ChildItem (Join-Path $Peak "*_Data\Managed") -Directory -ErrorAction SilentlyContinue |
-           Where-Object { Test-Path (Join-Path $_.FullName "mscorlib.dll") } | Select-Object -First 1
+# ---------- Source of the full class libraries ----------
+$src = ""
+if ($CorlibSource) {
+    # 1. Folder given by the user: must pass, otherwise stop and say why.
+    $why = Test-CorlibSource $CorlibSource
+    if ($why) { Fail "-CorlibSource cannot be used: $CorlibSource`n       Reason: $why" }
+    $src = $CorlibSource
+    $how = "-CorlibSource"
 }
 if (-not $src) {
-    $where = $(if ($Peak) { "in: $Peak" } else { "in any Steam library" })
-    Fail ("PEAK was not found $where`n`n" +
-          "       This installer needs the full (unstripped) Windows .NET class libraries, which Bongo Cat`n" +
-          "       does not ship. They are copied from PEAK (Steam), a separate game you must install yourself.`n" +
-          "       Any other Unity 6 / Windows / Mono game with the same Mono runtime also works.`n`n" +
-          "       - Install PEAK from Steam, then run this script again, or`n" +
-          "       - pass the folder explicitly:  -Peak `"D:\...\steamapps\common\PEAK`"`n" +
-          "         (the folder that contains <Name>_Data\Managed\mscorlib.dll)")
+    # 2. DLLs the user copied next to this script.
+    foreach ($d in (Join-Path $PSScriptRoot "corlib"), (Join-Path $PSScriptRoot "tools\corlib")) {
+        if (-not (Test-Path $d)) { continue }
+        $why = Test-CorlibSource $d
+        if ($why) { Write-Warning "Skipped $d : $why" } else { $src = $d; $how = "local corlib folder"; break }
+    }
 }
-Write-Host "Class libraries from: $($src.FullName)"
+if (-not $src) {
+    # 3. Generic search of all installed Steam games (no game is named on purpose).
+    #    Among the folders that pass, prefer the Unity version closest to Bongo Cat's:
+    #    same major.minor first, then same major, then anything else; ties by path.
+    Write-Host "Searching Steam libraries for full Unity/Mono class libraries..."
+    $gameFull = (Resolve-Path $Game).Path.TrimEnd('\')
+    $gameParts = $GameUnity.Split('.')
+    $found = @()
+    foreach ($common in Get-SteamCommonDirs) {
+        foreach ($m in Get-ChildItem (Join-Path $common "*\*_Data\Managed") -Directory -ErrorAction SilentlyContinue) {
+            if ($m.FullName.StartsWith($gameFull + "\", [System.StringComparison]::OrdinalIgnoreCase)) { continue }
+            if (Test-CorlibSource $m.FullName) { continue }
+            $u = Get-UnityVersion $m.FullName
+            $p = $u.Split('.')
+            $rank = 2
+            if ($GameUnity -and $u -and $p[0] -eq $gameParts[0]) { $rank = $(if ($p[1] -eq $gameParts[1]) { 0 } else { 1 }) }
+            $found += [pscustomobject]@{ Path = $m.FullName; Unity = $u; Rank = $rank }
+        }
+    }
+    $best = $found | Sort-Object Rank, Path | Select-Object -First 1
+    if ($best) {
+        $src = $best.Path
+        $how = "automatic search, Unity $($best.Unity), $($found.Count) usable source(s) found"
+    }
+}
+if (-not $src) {
+    Fail ("No usable full .NET class libraries were found.`n`n" +
+          "       Bongo Cat ships stripped class libraries, so BepInEx needs full Windows versions of:`n" +
+          "         " + (($Libs | ForEach-Object { "$_.dll" }) -join ", ") + "`n" +
+          "       Requirements: mscorlib.dll > 4 MB, a Windows build (no 'System.Native') and the same`n" +
+          "       Mono corlib version as Bongo Cat's own mscorlib.dll,`n" +
+          "       Newtonsoft.Json.dll version 13.0.x and > 600 KB.`n`n" +
+          "       Where to get them: another installed game made with Unity 6000.x for Windows using Mono`n" +
+          "       (a <Name>_Data\Managed folder that contains all of the files above). Then either:`n" +
+          "         - pass that folder:  -CorlibSource `"D:\...\<Name>_Data\Managed`"`n" +
+          "         - or copy the DLLs into a 'corlib' folder next to this script.`n" +
+          "       Do not use the Linux corlib zip from unity.bepinex.dev (System.Native errors).")
+}
+Write-Host "Class libraries from ($how): $src" -ForegroundColor Green
 
 # 1. Full (unstripped) Windows class libraries
 $corlib = Join-Path $Game "BepInEx\unstripped_corlib"
 if (Test-Path $corlib) { Remove-Item $corlib -Recurse -Force }
 New-Item -ItemType Directory -Path $corlib | Out-Null
-$libs = "mscorlib","System","System.Core","System.Xml","System.Xml.Linq","System.Configuration",
-        "System.Data","System.Numerics","System.Runtime.Serialization","System.Drawing","Mono.Security","netstandard",
-        # Newtonsoft.Json 13.0.2 in the game is stripped too; with the full System.dll its JObject fails
-        # VTable setup (TypeLoadException) and lobby creation/invites break. PEAK ships the same 13.0.2 unstripped.
-        "Newtonsoft.Json"
-foreach ($l in $libs) {
-    $f = Join-Path $src.FullName "$l.dll"
-    if (Test-Path $f) { Copy-Item $f $corlib } else { Write-Warning "Missing in source, skipped: $l.dll" }
-}
-Write-Host "[1/4] Copied full class libraries to $corlib"
+foreach ($l in $Libs) { Copy-Item (Join-Path $src "$l.dll") $corlib }
+Write-Host "[1/4] Copied $($Libs.Count) class libraries to $corlib"
 
 # 2. doorstop config
 Set-SearchPathOverride "BepInEx\unstripped_corlib"
@@ -170,5 +275,5 @@ if (Test-Path $Plugin) {
 }
 
 Write-Host ""
-Write-Host "Done. Start the game, then check BepInEx\LogOutput.log. Join a multiplayer room and press F8."
+Write-Host "Done. Start the game, then check BepInEx\LogOutput.log. Join a multiplayer room and press F9."
 Write-Host "To disable all mods again: powershell -ExecutionPolicy Bypass -File .\install.ps1 -Uninstall"

@@ -28,38 +28,57 @@ Steam 版《Bongo Cat》的 BepInEx 5 插件：把多人連線（Meowtiplayer）
 
 ## 功能
 
-- `F8` 顯示/隱藏（可在設定檔改）
+- `F9` 顯示/隱藏（可在設定檔改）
 - 拖曳標題列移動、拖右下角調整大小、滑鼠滾輪/捲軸捲動
 - 在最底部時自動跟隨新訊息；往上翻時暫停，捲回底部自動恢復（也可按按鈕切換）
 - 「複製全部」、「清空」；點一下單則訊息即複製該則
 - 進出房間時插入分隔線；短時間內（預設 5 秒）連續出現多筆「加入房間」時只保留最後一筆
 - 可選：同步寫入 `BepInEx/logs/ChatHistory_yyyyMMdd.txt`
 
+> 0.1.1 以前預設是 `F8`，但 `F8` 是遊戲自己的「切換到下一個螢幕」快捷鍵，按下後其他人的貓貓位置會被重設。0.1.2 起預設改成 `F9`；舊設定檔裡的 `F8` 會在啟動時自動改成 `F9`。
+
 ## 安裝
 
-### 前提：必須另外安裝 PEAK
+### 前提：需要另一款遊戲附的完整版系統函式庫
 
-> ⚠️ **只有 Bongo Cat 是不夠的。** 這款遊戲出貨時把 .NET 系統函式庫精簡掉了，BepInEx 需要的完整版本必須從**另一款你自己已安裝的遊戲**複製過來。安裝腳本預設從 Steam 上的 **PEAK** 取用；本專案和 Release **不會**附帶任何遊戲或 PEAK 的 DLL。
+> ⚠️ **只有 Bongo Cat 是不夠的。** 這款遊戲出貨時把 .NET 系統函式庫精簡掉了，BepInEx 需要的完整版本必須從**你電腦上另一款已安裝的遊戲**取得：也就是其他使用 **Unity 6000.x、Windows、Mono** 的遊戲所附的完整版函式庫（在那款遊戲的 `<名稱>_Data\Managed` 資料夾裡）。
 >
-> 沒有 PEAK 的話，也可以用其他「**Unity 6 / Windows / Mono**」且 Mono runtime 相同的遊戲（`mono_corlib_version` 為 `1A5E0066-58DC-428A-B21C-0AD6CDAE2789`），用 `-Peak` 指向那款遊戲的資料夾。
+> 本專案和 Release **不會**附帶任何遊戲的 DLL。安裝腳本會自動在你的 Steam 遊戲庫裡找符合條件的資料夾，也可以自己指定。
+
+需要的檔案（13 個）：`mscorlib`、`System`、`System.Core`、`System.Xml`、`System.Xml.Linq`、`System.Configuration`、`System.Data`、`System.Numerics`、`System.Runtime.Serialization`、`System.Drawing`、`Mono.Security`、`netstandard`、`Newtonsoft.Json`（都是 `.dll`）。
+
+來源必須符合以下條件，否則安裝腳本會跳過（如果是你用 `-CorlibSource` 指定的資料夾，會停止並說明原因）：
+
+- `mscorlib.dll` 大於 4 MB（太小代表是精簡過的版本）
+- `mscorlib.dll` 裡沒有 `System.Native` 字串（有的話是 Linux 版）
+- `mscorlib.dll` 的 Mono corlib 版本和 Bongo Cat 自己的相同（Mono runtime 必須一致）
+- 13 個檔案都存在；`Newtonsoft.Json.dll` 的版本是 13.0.x，而且大於 600 KB（精簡過的大約只有 380 KB）
 
 ### 步驟
 
 1. 下載 [BepInEx 5.4.x x64](https://github.com/BepInEx/BepInEx/releases)（`BepInEx_win_x64_5.4.23.x.zip`），解壓到遊戲資料夾（和 `BongoCat.exe` 同一層），先開一次遊戲再關掉，讓它產生 `BepInEx/plugins`、`BepInEx/config`。
-2. 從 [Releases](https://github.com/david2274627/BongoCatChatLog/releases) 下載 zip，解壓後把 `BongoCatChatLog.dll` 和 `install.ps1` 放在同一個資料夾。
+2. 從 [Releases](https://github.com/david2274627/BongoCatChatLog/releases) 下載 zip，解壓後讓 `BongoCatChatLog.dll` 和 `install.ps1` 放在同一個資料夾。
 3. **關閉遊戲**，在該資料夾開 PowerShell 執行：
 
    ```powershell
    powershell -ExecutionPolicy Bypass -File .\install.ps1
    ```
 
-   腳本會從所有 Steam 遊戲庫自動找 Bongo Cat 和 PEAK；找不到時會顯示錯誤並說明原因，也可以手動指定：
+   腳本依照下面的順序找函式庫來源，並會顯示實際使用的路徑：
+
+   1. `-CorlibSource <資料夾>`：你指定的資料夾，可以是任何一款遊戲的 `<名稱>_Data\Managed`
+   2. 腳本旁邊的 `corlib\`（或 `tools\corlib\`）：你自己把 13 個 DLL 複製進去
+   3. 自動搜尋：掃描所有 Steam 遊戲庫的 `steamapps\common\*\*_Data\Managed`；有多個符合時，優先選 Unity 版本最接近 Bongo Cat 的
+
+   例如手動指定：
 
    ```powershell
-   powershell -ExecutionPolicy Bypass -File .\install.ps1 -Game "D:\SteamLibrary\steamapps\common\BongoCat" -Peak "D:\SteamLibrary\steamapps\common\PEAK"
+   powershell -ExecutionPolicy Bypass -File .\install.ps1 -CorlibSource "D:\SteamLibrary\steamapps\common\<某款遊戲>\<某款遊戲>_Data\Managed"
    ```
 
-4. 開遊戲、進入多人房間，按 `F8`。
+   Bongo Cat 不在預設的 Steam 遊戲庫時，加上 `-Game "D:\...\steamapps\common\BongoCat"`。
+
+4. 開遊戲、進入多人房間，按 `F9`。
 
 ### 解除安裝 / 暫時停用
 
@@ -69,12 +88,12 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1 -Uninstall
 
 會把 `doorstop_config.ini` 的 `dll_search_path_override` 清空，並把 `winhttp.dll` 改名為 `winhttp.dll.off`，遊戲就會和沒裝 BepInEx 時一樣啟動。檔案不會刪除；想重新啟用，再執行一次不加 `-Uninstall` 的指令即可。
 
-### install.ps1 做了什麼（為什麼需要 PEAK）
+### install.ps1 做了什麼（為什麼需要完整版函式庫）
 
 **這款遊戲（Unity 6000.2.8）的 `mscorlib.dll` 被精簡過，只裝 BepInEx 會讓遊戲一啟動就當掉**（`Player.log` 停在 `Doorstop.Entrypoint:Start`）。需要補上 **Windows 版**的完整系統函式庫：
 
-- 從 PEAK 的 `PEAK_Data\Managed` 複製 `mscorlib`、`System`、`System.Core`、`System.Xml`… 等完整版 DLL 到 `BepInEx\unstripped_corlib\`，並把 `doorstop_config.ini` 的 `dll_search_path_override` 指向那裡。兩款遊戲的 Mono runtime 與 `mono_corlib_version` 相同，BepInEx 所需的 API 全部存在。
-- **一併複製 `Newtonsoft.Json.dll`**：遊戲內建的 Newtonsoft.Json 13.0.2 也被精簡過。改用完整版 `System.dll` 之後，精簡版的 Newtonsoft.Json 會在載入 `JObject` 時失敗（`TypeLoadException: VTable setup of type Newtonsoft.Json.Linq.JObject failed`），結果**建立房間、邀請朋友都會失敗**（`Player.log` 會出現多次 `[Multiplayer] Lobby created` 加上這個例外）。PEAK 附的是同版本（13.0.2，AssemblyVersion 13.0.0.0）的完整版，換上後即可正常運作。
+- 把上面 13 個完整版 DLL 複製到 `BepInEx\unstripped_corlib\`，並把 `doorstop_config.ini` 的 `dll_search_path_override` 指向那裡。只要 Mono runtime 和 corlib 版本相同，BepInEx 所需的 API 就全部存在。
+- **一併複製 `Newtonsoft.Json.dll`**：遊戲內建的 Newtonsoft.Json 13.0.2 也被精簡過。改用完整版 `System.dll` 之後，精簡版的 Newtonsoft.Json 會在載入 `JObject` 時失敗（`TypeLoadException: VTable setup of type Newtonsoft.Json.Linq.JObject failed`），結果**建立房間、邀請朋友都會失敗**（`Player.log` 會出現多次 `[Multiplayer] Lobby created` 加上這個例外）。換成同為 13.0.x（AssemblyVersion 13.0.0.0）的完整版後，建立房間和邀請都已實測恢復正常。
 - ⚠️ 不要用 unity.bepinex.dev/corlibs 的 6000.2.8.zip：那份是 **Linux** 版（會出現 `DllNotFoundException: System.Native`，遊戲讀不到 Steam 資料）。
 - 若 `winhttp.dll` 先前被改名停用，會自動改回來；最後把插件複製到 `BepInEx\plugins\`。
 
@@ -88,17 +107,21 @@ dotnet build -c Release -p:GameDir="C:\Program Files (x86)\Steam\steamapps\commo
 
 `GameDir` 預設是 Steam 預設路徑，可在 `BongoCatChatLog.csproj` 修改。專案會直接參考遊戲的 `BongoCat_Data/Managed` 與 `BepInEx/core` 裡的 DLL（不會複製進輸出）。
 
-## 設定檔 `BepInEx/config/local.bongocat.chatlog.cfg`
+## 設定檔
+
+位置：遊戲資料夾裡的 `BepInEx\config\local.bongocat.chatlog.cfg`
+
+這個檔案要**先裝好插件並開過一次遊戲**才會產生。修改時請先關閉遊戲，存檔後下次啟動生效（用 BepInEx ConfigurationManager 之類的工具可在遊戲中即時修改）。
 
 | 區段 | 名稱 | 預設 | 說明 |
 |---|---|---|---|
-| UI | ToggleKey | F8 | 顯示/隱藏快捷鍵 |
-| UI | ShowOnStart | false | 啟動時就顯示 |
-| UI | BackgroundOpacity | 0.75 | 背景不透明度 |
-| Log | MaxMessagesInMemory | 5000 | 最多保留幾則（0 = 不限） |
-| Log | WriteToFile | false | 寫入 ChatHistory 文字檔 |
-| Log | ApplyGameLanguageFilter | true | 遊戲開啟髒話過濾時，紀錄也套用 |
-| Log | MergeJoinSeconds | 5 | 幾秒內連續的「加入房間」只保留最後一筆（0 = 不合併） |
+| UI | ToggleKey | F9 | 顯示/隱藏聊天紀錄視窗的快捷鍵。**不要用遊戲已佔用的鍵**：F1、F2、F3、F4、F6、F8、F12（Steam 截圖）、Enter、Esc、C、F、M、R，以及 Ctrl、Shift、Win 組合鍵；設成這些鍵時 `LogOutput.log` 會出現警告。舊設定的 `F8` 會自動改成 `F9` |
+| UI | ShowOnStart | false | 遊戲啟動時直接顯示視窗 |
+| UI | BackgroundOpacity | 0.75 | 視窗背景不透明度（0.1～1） |
+| Log | MaxMessagesInMemory | 5000 | 記憶體中最多保留幾則訊息（0 = 不限制） |
+| Log | WriteToFile | false | 同步寫入 `BepInEx\logs\ChatHistory_yyyyMMdd.txt` |
+| Log | ApplyGameLanguageFilter | true | 遊戲設定開啟髒話過濾（Chat Language Filter）時，紀錄也套用同一個過濾 |
+| Log | MergeJoinSeconds | 5 | 幾秒內連續出現多筆「加入房間」時只保留最後一筆（0～60，0 = 不合併） |
 
 ## 已知限制 / 待測
 

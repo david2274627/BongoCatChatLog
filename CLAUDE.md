@@ -1,15 +1,24 @@
 # BongoCatChatLog — notes for Claude Code
 
+**Before starting any work, read `HANDOFF.md` in the repo root** (local file, not committed; listed in
+`.git/info/exclude`). Do only what its "current task" section says, and write the report there.
+
 BepInEx 5 plugin for Steam **Bongo Cat** (Irox Games, Unity 6000.2.8, Mono) that keeps multiplayer
-chat in a scrollable uGUI window (F8). Spec and product questions are discussed in the Claude project
+chat in a scrollable uGUI window (F9). Spec and product questions are discussed in the Claude project
 thread; this repo is where implementation happens. Reply to the user in Traditional Chinese.
 
 ## Hard rules
 - **Read-only plugin.** Never modify game values, Bongo Count, drops/timers, items, inventory or network
   messages. Only observe chat (lobby chat channel 3) and draw UI / write local text logs.
 - `tools/install.ps1` must stay **ASCII-only** (Windows PowerShell 5.1 reads BOM-less UTF-8 as Big5 and
-  fails to parse Chinese strings).
-- Do not commit game DLLs or PEAK DLLs (copyrighted / third-party). Reference them from the user's install.
+  fails to parse Chinese strings). Same trap for editing: do not round-trip UTF-8 source files through
+  `Get-Content`/`Set-Content` in PowerShell 5.1.
+- Do not commit any third-party DLL (game or other games' class libraries). `tools/corlib/*.dll` is ignored.
+- **Never name any other game** in committed content (code, comments, README, CLAUDE.md, commit messages,
+  PR text). Say "the full class libraries shipped with another Unity 6000.x / Windows / Mono game".
+  Taking reusable files from other games on the local PC is fine. A local word list
+  `.git/info/forbidden-words` plus local `pre-commit` / `commit-msg` hooks enforce this; add the name of
+  any other game you use locally to that list (never to a committed file).
 
 ## Game internals (from decompiling Assembly-CSharp)
 - Receive: `SteamMultiplayer.OnLobbyChatMsg` parses JSON `{Channel, Message}`; channel 3 = chat ->
@@ -24,6 +33,10 @@ thread; this repo is where implementation happens. Reply to the user in Traditio
 - Lobby: `MultiplayerLobby.Create/Invite`, `Steam.SteamRichPresence` sets `connect` rich presence.
 - Transparent window click-through: `TransparentWindow.MouseOnObject()` uses `EventSystem.RaycastAll`,
   so a uGUI Canvas + GraphicRaycaster is clickable automatically.
+- Keys the game already uses (do not use for the plugin): F1, F2, F3, F4, F6, **F8**
+  (`MainScreenSetting.Update` -> `ToggleForward()` moves the window to the next monitor and resets other
+  players' cat positions), F12 (Steam screenshot), Return, Escape, C, F, M, R, and Ctrl/Shift/Win combos.
+  The plugin defaults to F9, migrates a saved F8 to F9 and warns in the log on conflicting keys.
 
 ## Stripping (important)
 The game build is heavily stripped:
@@ -31,14 +44,24 @@ The game build is heavily stripped:
 - Some setters are gone, e.g. `RectTransform.offsetMin/offsetMax` (use `sizeDelta` + `anchoredPosition`).
 - Compile against the game's own `BongoCat_Data/Managed` DLLs: a successful build proves the API exists.
 - `mscorlib/System/System.Core` are stripped -> BepInEx preloader crashes (`Doorstop.Entrypoint:Start`).
-  Fix: `dll_search_path_override = BepInEx\unstripped_corlib` with **Windows** full BCL copied from PEAK
-  (same Mono runtime, same `mono_corlib_version` 1A5E0066-58DC-428A-B21C-0AD6CDAE2789).
+  Fix: `dll_search_path_override = BepInEx\unstripped_corlib` with the **Windows** full class libraries
+  shipped with another Unity 6000.x / Windows / Mono game (same Mono runtime, same `mono_corlib_version`
+  1A5E0066-58DC-428A-B21C-0AD6CDAE2789).
   The unity.bepinex.dev `6000.2.8.zip` corlib is a **Linux** build (`System.Native` errors) — do not use.
 - With the full BCL, the game's stripped `Newtonsoft.Json` 13.0.2 fails (`TypeLoadException: VTable setup
-  of type Newtonsoft.Json.Linq.JObject failed`), breaking lobby creation/invites. PEAK's unstripped
-  Newtonsoft.Json 13.0.2 (same AssemblyVersion 13.0.0.0) is copied too.
+  of type Newtonsoft.Json.Linq.JObject failed`), breaking lobby creation/invites. Copying a full
+  Newtonsoft.Json 13.0.x (same AssemblyVersion 13.0.0.0, > 600 KB) into `unstripped_corlib` fixes it:
+  **verified on 2026-12-14 (v0.1.1) — lobby creation and friend invites work again.**
 - `Application.logMessageReceived` is stripped, so Unity logs do not reach `BepInEx/LogOutput.log`;
   read `%USERPROFILE%\AppData\LocalLow\Irox Games\BongoCat\Player.log` for game errors (`[Multiplayer]` lines).
+
+## install.ps1
+- Source of the 13 class libraries, in order: `-CorlibSource <folder>` (stop with the reason if it fails
+  validation) -> `corlib\` or `tools\corlib\` next to the script -> generic scan of every Steam library's
+  `steamapps\common\*\*_Data\Managed` (prefers the Unity version closest to Bongo Cat's). Prints the path used.
+- Validation: mscorlib > 4 MB, no `System.Native` string (Linux build), same corlib-version GUID as the
+  game's own mscorlib, all 13 DLLs present, Newtonsoft.Json 13.0.x and > 600 KB.
+- `-Uninstall` clears `dll_search_path_override` and renames `winhttp.dll` -> `winhttp.dll.off` (files kept).
 
 ## Build
 ```
@@ -49,14 +72,16 @@ The user's PC has no .NET SDK, only VS Build Tools 18: compile with
 `...\BuildTools\MSBuild\Current\Bin\Roslyn\csc.exe -noconfig -nostdlib+ -target:library -langversion:latest`
 referencing `BepInEx\unstripped_corlib\{mscorlib,System,System.Core,netstandard}.dll`, `BepInEx\core\{BepInEx,0Harmony}.dll`
 and the same `Managed` DLLs as the csproj.
-`tools/install.ps1` auto-detects Bongo Cat / PEAK from Steam `libraryfolders.vdf`; `-Uninstall` clears
-`dll_search_path_override` and renames `winhttp.dll` -> `winhttp.dll.off` (files are kept).
-User's machine: game at `D:\Game\SteamLibrary\steamapps\common\BongoCat`, PEAK at
-`D:\Game\SteamLibrary\steamapps\common\PEAK`, BepInEx 5.4.23.6.
+User's machine: game at `D:\Game\SteamLibrary\steamapps\common\BongoCat`, BepInEx 5.4.23.6.
 
 ## Manual test checklist
 1. Game starts, skins/count load (no `TypeLoadException` / `System.Native` in Player.log).
 2. `LogOutput.log` shows `已掛上聊天事件`.
 3. Create lobby -> friends see invite; Player.log has a single `[Multiplayer] Lobby created`.
 4. Chat in a room: own + others' messages appear once; scroll-up pauses auto-follow; click copies;
-   drag/resize work; F8 toggles.
+   drag/resize work; F9 toggles.
+5. Pressing F9 does not move other players' cats.
+6. An old config with `ToggleKey = F8` is changed to F9 on start (log line in `LogOutput.log`).
+7. install.ps1 refuses a source with a Linux or stripped mscorlib.
+8. Automatic search finds a usable source on this PC and prints the path it used.
+9. `git grep -i -w -F -f .git/info/forbidden-words` finds nothing.
