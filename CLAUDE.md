@@ -31,12 +31,21 @@ thread; this repo is where implementation happens. Reply to the user in Traditio
 - Settings that matter: `SettingsManager.MuteChats`, `ChatLanguageFilter` (filtered own messages are
   not sent at all, only shown locally).
 - Lobby: `MultiplayerLobby.Create/Invite`, `Steam.SteamRichPresence` sets `connect` rich presence.
+  `LobbyData.Current` (static field): `IsValid`, `SteamId`, `MemberCount`, `MaxMembers`, `Members`.
+- Raw room messages: `SteamTools.Events.OnLobbyChatMsg` (Heathen.Steamworks, static event,
+  `SteamLobbyChatMsgDelegate(LobbyChatMsg)`); `LobbyChatMsg` has `lobby`, `sender` (UserData), `data` (byte[]),
+  `Message` (string JSON `{Channel, Message}`). The game's `SteamMultiplayer.OnLobbyChatMsg` switches on
+  Channel 2..8 (2 = taps, 3 = chat, ...). The debug log subscribes read-only; channel 3 content is not logged.
+  `Events.OnLobbyChatUpdate` (join/leave) exists for v0.3.0.
 - Transparent window click-through: `TransparentWindow.MouseOnObject()` uses `EventSystem.RaycastAll`,
   so a uGUI Canvas + GraphicRaycaster is clickable automatically.
 - Keys the game already uses (do not use for the plugin): F1, F2, F3, F4, F6, **F8**
   (`MainScreenSetting.Update` -> `ToggleForward()` moves the window to the next monitor and resets other
   players' cat positions), F12 (Steam screenshot), Return, Escape, C, F, M, R, and Ctrl/Shift/Win combos.
   The plugin defaults to F9, migrates a saved F8 to F9 and warns in the log on conflicting keys.
+  Full scan of `Input.GetKey*` in Assembly-CSharp (v0.2.0): F1-F4, F6, F8, F12, C, F, M, R, Esc, Return,
+  Shift (inventory), and Ctrl/Cmd only in `ScreenshotHelper.IsCopyModifierHeld` (Ctrl+C). F10 is unused,
+  so the debug panel key Ctrl+F10 does not conflict.
 
 ## Stripping (important)
 The game build is heavily stripped:
@@ -52,8 +61,19 @@ The game build is heavily stripped:
   of type Newtonsoft.Json.Linq.JObject failed`), breaking lobby creation/invites. Copying a full
   Newtonsoft.Json 13.0.x (same AssemblyVersion 13.0.0.0, > 600 KB) into `unstripped_corlib` fixes it:
   **verified on 2026-12-14 (v0.1.1) — lobby creation and friend invites work again.**
+- `Application.unityVersion` is stripped (compile error); read `UnityPlayer.dll`'s FileVersion instead.
+- uGUI `Text` has no `<noparse>`: user text is escaped by turning `<` into `<<color=#00000000></color>`
+  (`ChatFormat.Escape`), so it never forms a tag and needs no extra glyph.
 - `Application.logMessageReceived` is stripped, so Unity logs do not reach `BepInEx/LogOutput.log`;
   read `%USERPROFILE%\AppData\LocalLow\Irox Games\BongoCat\Player.log` for game errors (`[Multiplayer]` lines).
+
+## Source layout
+- `Plugin.cs`: config, chat hook, entries, unread count, layout saving (debounced 0.5 s), fake messages,
+  diagnostics. `ChatWindow.cs`: chat window, title-bar A-/A+/opacity slider, auto-fade (CanvasGroup), unread badge.
+  `ChatFormat.cs`: name colors + escaping. `DebugPanel.cs`: Ctrl+F10 panel. `DebugLog.cs`:
+  `ChatLogDebug_yyyyMMdd.log` + read-only `Events.OnLobbyChatMsg`. `UiKit.cs`: shared uGUI builders.
+- Debug tools exist only with `[Debug] Enabled = true`. Fake messages go through `AddEntry`/`Append` only —
+  never the game's Bus or `SendSpeech` — and carry a `[TEST]` prefix.
 
 ## install.ps1
 - Source of the 13 class libraries, in order: `-CorlibSource <folder>` (stop with the reason if it fails
@@ -85,3 +105,10 @@ User's machine: game at `D:\Game\SteamLibrary\steamapps\common\BongoCat`, BepInE
 7. install.ps1 refuses a source with a Linux or stripped mscorlib.
 8. Automatic search finds a usable source on this PC and prints the path it used.
 9. `git grep -i -w -F -f .git/info/forbidden-words` finds nothing.
+10. Debug (`[Debug] Enabled = true`): Ctrl+F10 toggles the panel; fake buttons add `[TEST]` lines locally
+    (nothing in Player.log `[Multiplayer]`, no bubble); "加入房間 ×3" collapses to one line; diagnostics
+    show corlib from `unstripped_corlib`, hook + patch active; `ChatLogDebug_*.log` has MSG lines without chat text.
+11. Window position/size/visibility/font/opacity survive a restart; an off-screen window is pulled back.
+12. Names colored per SteamID, own yellow, system gray; `<b>` text shows literally; copy gives plain text.
+13. Hidden window + new chat -> badge "💬 N"; click badge or F9 opens and resets it.
+14. Mouse away 3 s -> window fades to 0.3; mouse back -> full opacity at once; FadeDelaySeconds = 0 disables.
