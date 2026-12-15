@@ -22,7 +22,7 @@ namespace BongoCatChatLog
     {
         public const string Guid = "local.bongocat.chatlog";
         public const string Name = "Bongo Cat Chat Log";
-        public const string Version = "0.1.0";
+        public const string Version = "0.1.2";
 
         internal static Plugin Instance;
         internal static ManualLogSource Log;
@@ -34,6 +34,7 @@ namespace BongoCatChatLog
         private ConfigEntry<bool> _applyGameLanguageFilter;
         private ConfigEntry<float> _opacity;
         private ConfigEntry<int> _maxMessages;
+        private ConfigEntry<float> _mergeJoinSeconds;
 
         // ---- 狀態 ----
         private readonly List<ChatEntry> _entries = new List<ChatEntry>();
@@ -41,6 +42,8 @@ namespace BongoCatChatLog
         private SteamMultiplayer _hookedInstance;
         private Action<CSteamID, string> _busCallback;
         private ulong _lastLobbyId;
+        // 「加入房間」先不寫檔，等確定不會被下一筆合併掉（或逾時）才寫
+        private ChatEntry? _unwrittenJoin;
 
         // ---- UI ----
         private ChatWindow _window;
@@ -52,6 +55,7 @@ namespace BongoCatChatLog
             public ulong SenderId;
             public string Text;
             public bool IsSystem;
+            public bool IsLobbyJoin;
             public override string ToString() =>
                 IsSystem ? $"[{Time:HH:mm:ss}] --- {Text} ---" : $"[{Time:HH:mm:ss}] {Sender}: {Text}";
         }
@@ -67,12 +71,15 @@ namespace BongoCatChatLog
             Instance = this;
             Log = Logger;
 
-            _toggleKey = Config.Bind("UI", "ToggleKey", new KeyboardShortcut(KeyCode.F8), "顯示/隱藏聊天紀錄視窗的快捷鍵");
+            _toggleKey = Config.Bind("UI", "ToggleKey", new KeyboardShortcut(KeyCode.F9),
+                "顯示/隱藏聊天紀錄視窗的快捷鍵。不要用遊戲已佔用的鍵：F1-F4、F6、F8、F12、Enter、Esc、C、F、M、R，以及 Ctrl/Shift/Win 組合鍵");
+            MigrateToggleKey();
             _showOnStart = Config.Bind("UI", "ShowOnStart", false, "遊戲啟動時是否直接顯示視窗");
             _opacity = Config.Bind("UI", "BackgroundOpacity", 0.75f, new ConfigDescription("視窗背景不透明度", new AcceptableValueRange<float>(0.1f, 1f)));
             _maxMessages = Config.Bind("Log", "MaxMessagesInMemory", 5000, "記憶體中最多保留幾則訊息（0 = 不限制）");
             _writeToFile = Config.Bind("Log", "WriteToFile", false, "同步寫入 BepInEx/logs/ChatHistory_yyyyMMdd.txt");
             _applyGameLanguageFilter = Config.Bind("Log", "ApplyGameLanguageFilter", true, "遊戲設定開啟髒話過濾時，紀錄也套用同一個過濾");
+            _mergeJoinSeconds = Config.Bind("Log", "MergeJoinSeconds", 5f, new ConfigDescription("幾秒內連續出現多筆「加入房間」時只保留最後一筆（0 = 不合併）", new AcceptableValueRange<float>(0f, 60f)));
 
             _busCallback = OnChatReceived;
 
@@ -90,8 +97,43 @@ namespace BongoCatChatLog
             Log.LogInfo($"{Name} {Version} loaded. Toggle: {_toggleKey.Value}");
         }
 
+        // ---------------- 快捷鍵 ----------------
+
+        // 遊戲自己會處理的按鍵。F8 = MainScreenSetting.ToggleForward()（把視窗移到下一個螢幕，
+        // 其他人的貓貓位置會被重設），F12 = Steam 截圖。
+        private static readonly HashSet<KeyCode> GameKeys = new HashSet<KeyCode>
+        {
+            KeyCode.F1, KeyCode.F2, KeyCode.F3, KeyCode.F4, KeyCode.F6, KeyCode.F8, KeyCode.F12,
+            KeyCode.Return, KeyCode.KeypadEnter, KeyCode.Escape, KeyCode.C, KeyCode.F, KeyCode.M, KeyCode.R,
+        };
+
+        private static readonly HashSet<KeyCode> GameModifiers = new HashSet<KeyCode>
+        {
+            KeyCode.LeftControl, KeyCode.RightControl, KeyCode.LeftShift, KeyCode.RightShift,
+            KeyCode.LeftWindows, KeyCode.RightWindows, KeyCode.LeftCommand, KeyCode.RightCommand,
+        };
+
+        private void MigrateToggleKey()
+        {
+            var key = _toggleKey.Value;
+            // v0.1.1 以前的預設值是 F8，和遊戲的換螢幕快捷鍵衝突 → 自動改成 F9
+            if (key.MainKey == KeyCode.F8 && !key.Modifiers.Any())
+            {
+                _toggleKey.Value = new KeyboardShortcut(KeyCode.F9);
+                Log.LogInfo("ToggleKey 原本是 F8（遊戲用來切換螢幕，會讓其他人的貓貓位置重設），已自動改成 F9。");
+                return;
+            }
+
+            var conflicts = new List<string>();
+            if (GameKeys.Contains(key.MainKey)) conflicts.Add(key.MainKey.ToString());
+            conflicts.AddRange(key.Modifiers.Where(GameModifiers.Contains).Select(m => m.ToString()));
+            if (conflicts.Count > 0)
+                Log.LogWarning($"ToggleKey = {key} 和遊戲的快捷鍵衝突（{string.Join(", ", conflicts.ToArray())}），按下時遊戲也會有反應。建議改用 F9。");
+        }
+
         private void OnDestroy()
         {
+            FlushUnwrittenJoin();
             Unhook();
         }
 
@@ -106,6 +148,9 @@ namespace BongoCatChatLog
             }
 
             TrackLobbyChanges();
+
+            if (_unwrittenJoin.HasValue && (DateTime.Now - _unwrittenJoin.Value.Time).TotalSeconds > _mergeJoinSeconds.Value)
+                FlushUnwrittenJoin();
 
             if (_toggleKey.Value.IsDown()) _window.Visible = !_window.Visible;
         }
@@ -219,13 +264,23 @@ namespace BongoCatChatLog
             catch { }
 
             if (current == _lastLobbyId) return;
-            if (current != 0) AddSystem($"加入房間 {current}");
+            if (current != 0) Append(new ChatEntry { Time = DateTime.Now, Text = $"加入房間 {current}", IsSystem = true, IsLobbyJoin = true });
             else if (_lastLobbyId != 0) AddSystem("離開房間");
             _lastLobbyId = current;
         }
 
         private void AddSystem(string text) =>
             Append(new ChatEntry { Time = DateTime.Now, Text = text, IsSystem = true });
+
+        // 上一筆也是「加入房間」且在合併時間內 → 新的這筆取代它（只保留最後一筆）
+        private bool ShouldReplaceLastJoin(ChatEntry e)
+        {
+            if (!e.IsLobbyJoin || _entries.Count == 0) return false;
+            float window = _mergeJoinSeconds.Value;
+            if (window <= 0) return false;
+            var last = _entries[_entries.Count - 1];
+            return last.IsLobbyJoin && (e.Time - last.Time).TotalSeconds <= window;
+        }
 
         private void AddEntry(ulong senderId, string sender, string text)
         {
@@ -238,24 +293,47 @@ namespace BongoCatChatLog
 
         private void Append(ChatEntry e)
         {
+            if (ShouldReplaceLastJoin(e))
+            {
+                _entries.RemoveAt(_entries.Count - 1);
+                _window?.RemoveLastLine();
+                _unwrittenJoin = null; // 被取代的那筆不寫檔
+            }
+            else
+            {
+                FlushUnwrittenJoin();
+            }
+
             _entries.Add(e);
             int max = _maxMessages.Value;
             if (max > 0 && _entries.Count > max) _entries.RemoveRange(0, _entries.Count - max);
             _window?.AddLine(e.ToString());
             UpdateTitle();
 
-            if (_writeToFile.Value)
+            if (e.IsLobbyJoin && _mergeJoinSeconds.Value > 0) _unwrittenJoin = e;
+            else WriteToFile(e);
+        }
+
+        private void FlushUnwrittenJoin()
+        {
+            if (!_unwrittenJoin.HasValue) return;
+            var e = _unwrittenJoin.Value;
+            _unwrittenJoin = null;
+            WriteToFile(e);
+        }
+
+        private void WriteToFile(ChatEntry e)
+        {
+            if (!_writeToFile.Value) return;
+            try
             {
-                try
-                {
-                    var path = Path.Combine(Paths.BepInExRootPath, "logs", $"ChatHistory_{DateTime.Now:yyyyMMdd}.txt");
-                    Directory.CreateDirectory(Path.GetDirectoryName(path));
-                    File.AppendAllText(path, e + Environment.NewLine, Encoding.UTF8);
-                }
-                catch (Exception ex)
-                {
-                    Log.LogWarning($"寫入紀錄檔失敗: {ex.Message}");
-                }
+                var path = Path.Combine(Paths.BepInExRootPath, "logs", $"ChatHistory_{e.Time:yyyyMMdd}.txt");
+                Directory.CreateDirectory(Path.GetDirectoryName(path));
+                File.AppendAllText(path, e + Environment.NewLine, Encoding.UTF8);
+            }
+            catch (Exception ex)
+            {
+                Log.LogWarning($"寫入紀錄檔失敗: {ex.Message}");
             }
         }
     }

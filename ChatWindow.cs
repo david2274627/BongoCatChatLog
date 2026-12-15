@@ -27,7 +27,7 @@ namespace BongoCatChatLog
         private bool _stickToBottom = true;
         private float _statusUntil;
         private int _count;
-        private readonly Queue<GameObject> _lines = new Queue<GameObject>();
+        private readonly List<GameObject> _lines = new List<GameObject>();
 
         public int MaxLines = 1000;
         public int FontSize = 14;
@@ -161,14 +161,32 @@ namespace BongoCatChatLog
             string copy = text;
             btn.onClick.AddListener(() => { GUIUtility.systemCopyBuffer = copy; ShowStatus("已複製這則"); });
 
-            _lines.Enqueue(t.gameObject);
-            while (MaxLines > 0 && _lines.Count > MaxLines) Destroy(_lines.Dequeue());
+            _lines.Add(t.gameObject);
+            if (MaxLines > 0 && _lines.Count > MaxLines)
+            {
+                int extra = _lines.Count - MaxLines;
+                for (int i = 0; i < extra; i++) Destroy(_lines[i]);
+                _lines.RemoveRange(0, extra);
+            }
             _count++;
+        }
+
+        // 移除最後一行（用來把連續的「加入房間」合併成最後一筆）
+        public void RemoveLastLine()
+        {
+            if (_lines.Count == 0) return;
+            int last = _lines.Count - 1;
+            var go = _lines[last];
+            _lines.RemoveAt(last);
+            // Destroy 會延到影格結束，先移出版面，避免同一影格內和新的一行同時參與排版
+            go.SetActive(false);
+            Destroy(go);
         }
 
         public void ClearLines()
         {
-            while (_lines.Count > 0) Destroy(_lines.Dequeue());
+            foreach (var go in _lines) Destroy(go);
+            _lines.Clear();
         }
 
         private void LateUpdate()
