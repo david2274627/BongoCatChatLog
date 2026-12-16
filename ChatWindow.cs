@@ -12,6 +12,9 @@ namespace BongoCatChatLog
 {
     internal enum BadgeCorner { TopLeft, TopRight, BottomLeft, BottomRight }
 
+    // 未讀徽章跟著主貓（Cat）或固定在畫面角落（Corner）
+    internal enum BadgeAnchor { Cat, Corner }
+
     internal class ChatWindow : MonoBehaviour
     {
         public const int MinFontSize = 10;
@@ -27,6 +30,12 @@ namespace BongoCatChatLog
         // 自動變淡：滑鼠離開視窗 FadeDelay 秒後，整個視窗的透明度降到 FadedAlpha（0 = 關閉）
         public float FadeDelay = 3f;
         public float FadedAlpha = 0.3f;
+
+        // 顯示時是否把視窗拉回畫面內。啟動時先關閉，等畫面大小穩定後才開（遊戲的透明視窗啟動後會改變大小）
+        public bool ClampOnShow = true;
+
+        // 自動測試用：強制「滑鼠在／不在視窗上」（null = 依實際滑鼠位置）
+        internal bool? HoverOverride;
 
         private Canvas _canvas;
         private RectTransform _panel;
@@ -57,7 +66,7 @@ namespace BongoCatChatLog
                 _panel.gameObject.SetActive(value);
                 if (value)
                 {
-                    ClampToScreen();
+                    if (ClampOnShow) ClampToScreen();
                     _lastHover = Time.unscaledTime;
                     if (_group != null) _group.alpha = 1f;
                 }
@@ -68,6 +77,18 @@ namespace BongoCatChatLog
         public Vector2 Position => _panel == null ? Vector2.zero : new Vector2(_panel.anchoredPosition.x, -_panel.anchoredPosition.y);
         public Vector2 Size => _panel == null ? Vector2.zero : _panel.sizeDelta;
         public float Opacity => _panelBg == null ? 0.75f : _panelBg.color.a;
+
+        // 整個視窗目前的透明度（自動變淡後會小於 1）
+        internal float CurrentAlpha => _group == null ? 1f : _group.alpha;
+
+        internal void SetLastHover(float t) => _lastHover = t;
+
+        public void SetLayout(Vector2 position, Vector2 size)
+        {
+            if (_panel == null) return;
+            _panel.sizeDelta = size;
+            _panel.anchoredPosition = new Vector2(position.x, -position.y);
+        }
 
         public int FontSize
         {
@@ -216,6 +237,20 @@ namespace BongoCatChatLog
             _badge.gameObject.SetActive(false);
         }
 
+        public bool BadgeVisible => _badge != null && _badge.gameObject.activeSelf;
+
+        // 徽章目前的螢幕位置（左下角，像素），給診斷頁用
+        public Vector2 BadgeScreenPosition
+        {
+            get
+            {
+                if (_badge == null) return Vector2.zero;
+                var c = new Vector3[4];
+                _badge.GetWorldCorners(c);
+                return new Vector2(c[0].x, c[0].y);
+            }
+        }
+
         public void PlaceBadge(BadgeCorner corner, Vector2 offset)
         {
             if (_badge == null) return;
@@ -226,11 +261,23 @@ namespace BongoCatChatLog
             _badge.anchoredPosition = new Vector2(right ? -offset.x : offset.x, top ? -offset.y : offset.y);
         }
 
+        // 把徽章的左下角放在螢幕座標 p（原點在左下），並保持整個徽章在畫面內
+        public void PlaceBadgeAtScreen(Vector2 p)
+        {
+            if (_badge == null) return;
+            _badge.anchorMin = _badge.anchorMax = _badge.pivot = Vector2.zero;
+            var size = _badge.sizeDelta;
+            p.x = Mathf.Clamp(p.x, 0, Mathf.Max(0, Screen.width - size.x));
+            p.y = Mathf.Clamp(p.y, 0, Mathf.Max(0, Screen.height - size.y));
+            _badge.anchoredPosition = p;
+        }
+
         public void SetUnread(int count)
         {
             if (_badge == null) return;
             if (count <= 0) { _badge.gameObject.SetActive(false); return; }
-            _badgeText.text = "💬 " + (count > 999 ? "999+" : count.ToString());
+            // uGUI 的字型 fallback 沒辦法顯示 emoji，只用一般字元
+            _badgeText.text = "未讀 " + (count > 999 ? "999+" : count.ToString());
             _badge.sizeDelta = new Vector2(Mathf.Max(48, _badgeText.preferredWidth + 18), 28);
             _badge.gameObject.SetActive(true);
         }
@@ -248,7 +295,8 @@ namespace BongoCatChatLog
             if (_title != null) _title.text = s;
         }
 
-        private void ChangeFontSize(int delta)
+        // A- / A+ 按鈕（自動測試也走這條路）
+        public void ChangeFontSize(int delta)
         {
             int before = _fontSize;
             FontSize = _fontSize + delta;
@@ -273,9 +321,9 @@ namespace BongoCatChatLog
         // ---------- 訊息列 ----------
 
         // richText 給畫面顯示（名字上色，內容已跳脫）；plainText 給點擊複製
-        public void AddLine(string richText, string plainText)
+        public GameObject AddLine(string richText, string plainText)
         {
-            if (_content == null) return;
+            if (_content == null) return null;
             var t = NewText("Line", _content, richText, TextAnchor.UpperLeft, _fontSize);
             t.supportRichText = true;
             t.horizontalOverflow = HorizontalWrapMode.Wrap;
@@ -293,6 +341,16 @@ namespace BongoCatChatLog
                 for (int i = 0; i < extra; i++) Destroy(_lines[i]);
                 _lines.RemoveRange(0, extra);
             }
+            return t.gameObject;
+        }
+
+        // 移除指定的一行（自動測試結束後清掉測試訊息）
+        public void RemoveLine(GameObject go)
+        {
+            if (go == null) return;
+            _lines.Remove(go);
+            go.SetActive(false);
+            Destroy(go);
         }
 
         // 移除最後一行（用來把連續的「加入房間」合併成最後一筆）
@@ -319,7 +377,7 @@ namespace BongoCatChatLog
         {
             if (!Visible) return;
 
-            bool hover = RectTransformUtility.RectangleContainsScreenPoint(_panel, Input.mousePosition, null);
+            bool hover = HoverOverride ?? RectTransformUtility.RectangleContainsScreenPoint(_panel, Input.mousePosition, null);
 
             // 滑鼠滾輪往上（且游標在面板上）→ 暫停自動跟隨
             if (Input.mouseScrollDelta.y > 0 && hover) SetStick(false);

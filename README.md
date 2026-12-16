@@ -33,15 +33,24 @@ Steam 版《Bongo Cat》的 BepInEx 5 插件：把多人連線（Meowtiplayer）
 - **記住視窗**：位置、大小、是否顯示都會存進設定檔，下次開遊戲還原；視窗超出目前畫面時會自動拉回來
 - **標題列調整**：「A-」「A+」調整字體（10～24），滑桿調整背景透明度，都會寫回設定檔
 - **名字上色**：依 SteamID 從 9 種顏色挑一種（同一個人永遠同色），自己固定黃色、系統訊息灰色；訊息中的 `<b>` 之類字串會原樣顯示，不會被當成格式
-- **未讀提示**：視窗隱藏時有新聊天，畫面角落會出現「💬 N」徽章；點徽章或按 `F9` 打開視窗並歸零（位置可在設定檔調整）
+- **未讀提示**：視窗隱藏時有新聊天，主貓的右上方會出現「未讀 N」徽章（找不到貓時改放畫面角落）；點徽章或按 `F9` 打開視窗並歸零
 - **自動變淡**：滑鼠離開視窗 3 秒後整個視窗變淡（預設 0.3），滑鼠移回來立刻恢復
 - 在最底部時自動跟隨新訊息；往上翻時暫停，捲回底部自動恢復（也可按按鈕切換）
 - 「複製全部」、「清空」；點一下單則訊息即複製該則（複製的是純文字，不含顏色標記）
 - 進出房間時插入分隔線；短時間內（預設 5 秒）連續出現多筆「加入房間」時只保留最後一筆
 - 可選：同步寫入 `BepInEx/logs/ChatHistory_yyyyMMdd.txt`
 - **Debug 工具**（設定檔 `[Debug] Enabled = true` 才會啟用）：
-  - `Ctrl+F10` 開關 Debug 面板。第一頁可以產生只存在本機的假訊息（名稱前面有 `[TEST]`，不會送到網路上）；第二頁是診斷資訊，有「複製診斷資訊」按鈕
-  - 寫入 `BepInEx/logs/ChatLogDebug_yyyyMMdd.log`：每則房間訊息的時間、Channel、發送者 SteamID、長度（聊天內容不記錄），以及掛鉤失敗、錯誤、進出房間
+  - `Ctrl+F10` 開關 Debug 面板，有三個分頁：
+    - 「假訊息」：產生只存在本機的假訊息（名稱前面有 `[TEST]`，不會送到網路上，也不會寫進 ChatHistory）
+    - 「診斷」：診斷資訊、「複製診斷資訊」、「收集所有 log」（把 Player.log、Player-prev.log、LogOutput.log、今天的 ChatLogDebug 和 ChatHistory、設定檔、診斷資訊複製到 `BepInEx/logs/collect_<時間>/`，只複製不上傳）
+    - 「自動測試」：按「全部執行」自動檢查假訊息、跳脫、加入房間合併、未讀、自動變淡、視窗拉回、設定儲存，測完自動移除測試訊息
+  - 寫入 `BepInEx/logs/ChatLogDebug_yyyyMMdd.log`：
+    - `[MSG]` 房間訊息的 Channel、發送者 SteamID、長度（聊天內容不記錄；點擊數 channel 2 只統計，其他 channel 每分鐘最多記 20 則）
+    - `[STAT]` 每分鐘各 channel 的則數和 bytes
+    - `[NET]` 斷線診斷：Steam 伺服器斷線／連線、自己被踢或離開房間、進入房間失敗、遊戲重新加入房間
+    - `[LAYOUT]` 視窗位置、大小、字體、透明度的讀取、套用和存檔
+    - 掛鉤失敗、錯誤、進出房間
+- 啟動時把遊戲的 `Player-prev.log` 存一份到 `BepInEx/logs/game/`（最多 20 份），方便事後查問題
 
 > 0.1.1 以前預設是 `F8`，但 `F8` 是遊戲自己的「切換到下一個螢幕」快捷鍵，按下後其他人的貓貓位置會被重設。0.1.2 起預設改成 `F9`；舊設定檔裡的 `F8` 會在啟動時自動改成 `F9`。
 
@@ -132,13 +141,14 @@ dotnet build -c Release -p:GameDir="C:\Program Files (x86)\Steam\steamapps\commo
 | UI | BackgroundOpacity | 0.75 | 視窗背景不透明度（0.1～1；標題列滑桿會改這個值） |
 | UI | FadeDelaySeconds | 3 | 滑鼠離開視窗幾秒後變淡（0～60，0 = 不變淡） |
 | UI | FadedOpacity | 0.3 | 變淡後整個視窗的透明度（0～1） |
-| UI | BadgeCorner | TopRight | 未讀徽章的位置：`TopLeft`、`TopRight`、`BottomLeft`、`BottomRight` |
-| UI | BadgeOffsetX / BadgeOffsetY | 16 / 16 | 未讀徽章離畫面邊緣的距離（像素） |
+| UI | BadgeAnchor | Cat | 未讀徽章的位置：`Cat` = 主貓的右上方，`Corner` = 畫面角落（`BadgeCorner`） |
+| UI | BadgeCorner | TopRight | `Corner` 時的角落：`TopLeft`、`TopRight`、`BottomLeft`、`BottomRight` |
+| UI | BadgeOffsetX / BadgeOffsetY | 16 / 16 | `Cat`：離貓右上角往右／往上的距離（可為負數）；`Corner`：離畫面邊緣的距離（像素） |
 | Log | MaxMessagesInMemory | 5000 | 記憶體中最多保留幾則訊息（0 = 不限制） |
 | Log | WriteToFile | false | 同步寫入 `BepInEx\logs\ChatHistory_yyyyMMdd.txt` |
 | Log | ApplyGameLanguageFilter | true | 遊戲設定開啟髒話過濾（Chat Language Filter）時，紀錄也套用同一個過濾 |
 | Log | MergeJoinSeconds | 5 | 幾秒內連續出現多筆「加入房間」時只保留最後一筆（0～60，0 = 不合併） |
-| Debug | Enabled | false | 開啟 Debug 工具（`Ctrl+F10` 面板、`ChatLogDebug_yyyyMMdd.log`） |
+| Debug | Enabled | false | 開啟 Debug 工具（`Ctrl+F10` 面板、`ChatLogDebug_yyyyMMdd.log`、收集 log、自動測試） |
 
 視窗位置、大小、顯示狀態、字體和透明度是插件自動寫回的；手動修改這幾項時請先關閉遊戲，否則可能被覆蓋。
 

@@ -18,11 +18,11 @@ namespace BongoCatChatLog
                 if (_font != null) return _font;
                 try
                 {
-                    // 後面的 Segoe UI Emoji / Symbol 當作 fallback，讓 💬 之類的符號有字形可用
+                    // 實測 emoji 不會經由 fallback 顯示，所以介面文字不使用 emoji
                     _font = Font.CreateDynamicFontFromOSFont(new[]
                     {
                         "Microsoft JhengHei UI", "Microsoft JhengHei", "Microsoft YaHei UI", "PingFang TC",
-                        "Noto Sans CJK TC", "Segoe UI", "Segoe UI Emoji", "Segoe UI Symbol", "Arial",
+                        "Noto Sans CJK TC", "Segoe UI", "Arial",
                     }, 14);
                 }
                 catch (Exception e)
