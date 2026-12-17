@@ -31,12 +31,31 @@ thread; this repo is where implementation happens. Reply to the user in Traditio
 - Settings that matter: `SettingsManager.MuteChats`, `ChatLanguageFilter` (filtered own messages are
   not sent at all, only shown locally).
 - Lobby: `MultiplayerLobby.Create/Invite`, `Steam.SteamRichPresence` sets `connect` rich presence.
+  `LobbyData.Current` (static field): `IsValid`, `SteamId`, `MemberCount`, `MaxMembers`, `Members`.
+- Raw room messages: `SteamTools.Events.OnLobbyChatMsg` (Heathen.Steamworks, static event,
+  `SteamLobbyChatMsgDelegate(LobbyChatMsg)`); `LobbyChatMsg` has `lobby`, `sender` (UserData), `data` (byte[]),
+  `Message` (string JSON `{Channel, Message}`). The game's `SteamMultiplayer.OnLobbyChatMsg` switches on
+  Channel 2..8 (2 = taps, 3 = chat, ...). The debug log subscribes read-only; channel 3 content is not logged.
+  `Events.OnLobbyChatUpdate` (join/leave) exists for v0.3.0.
+- **`SteamTools.Events.Init` is `[RuntimeInitializeOnLoadMethod]` and sets every static event (OnLobbyChatMsg,
+  OnSteamServersDisconnected, OnLobbyChatUpdate, ...) to null after the first scene loads.** The plugin starts
+  earlier, so subscribe only once `SteamMultiplayer.Instance` exists; `DebugLog` also re-checks the backing
+  fields by reflection every 2 s and re-subscribes (logs `[WARN]`) if cleared.
+- Disconnect-related events: `OnSteamServersDisconnected(EResult)`, `OnSteamServersConnected()`,
+  `OnSteamServerConnectFailure(EResult, bool retrying)`, `OnLobbyChatUpdate(LobbyData, UserData, EChatMemberStateChange)`,
+  `OnAskedToLeaveLobby(LobbyData)`, `OnLobbyEnterFailed(LobbyData, EChatRoomEnterResponse)`. Game methods (private):
+  `MultiplayerLobby.AskedToLeave/OnLobbyEntered(LobbyData)`, `LastLobbyJoin.RejoinCurrentLobby()`.
+- Main cat: `BongoCat.MainCat.Instance` (public static). The cat is UI: `MainCat._draggable` (`BongoCat.Draggable`)
+  holds `_rectTransform`; convert its world corners with `RectTransformUtility.WorldToScreenPoint`.
 - Transparent window click-through: `TransparentWindow.MouseOnObject()` uses `EventSystem.RaycastAll`,
   so a uGUI Canvas + GraphicRaycaster is clickable automatically.
 - Keys the game already uses (do not use for the plugin): F1, F2, F3, F4, F6, **F8**
   (`MainScreenSetting.Update` -> `ToggleForward()` moves the window to the next monitor and resets other
   players' cat positions), F12 (Steam screenshot), Return, Escape, C, F, M, R, and Ctrl/Shift/Win combos.
   The plugin defaults to F9, migrates a saved F8 to F9 and warns in the log on conflicting keys.
+  Full scan of `Input.GetKey*` in Assembly-CSharp (v0.2.0): F1-F4, F6, F8, F12, C, F, M, R, Esc, Return,
+  Shift (inventory), and Ctrl/Cmd only in `ScreenshotHelper.IsCopyModifierHeld` (Ctrl+C). F10 is unused,
+  so the debug panel key Ctrl+F10 does not conflict.
 
 ## Stripping (important)
 The game build is heavily stripped:
@@ -52,8 +71,27 @@ The game build is heavily stripped:
   of type Newtonsoft.Json.Linq.JObject failed`), breaking lobby creation/invites. Copying a full
   Newtonsoft.Json 13.0.x (same AssemblyVersion 13.0.0.0, > 600 KB) into `unstripped_corlib` fixes it:
   **verified on 2026-12-14 (v0.1.1) — lobby creation and friend invites work again.**
+- `Application.unityVersion` is stripped (compile error); read `UnityPlayer.dll`'s FileVersion instead.
+- `Vector2Int` `==`/`!=` operators are stripped (compile error); compare the ints.
+- Emoji do not render in uGUI `Text` even with OS-font fallbacks (user saw only the number) — no emoji in UI.
+- **Screen size at plugin Awake is 304x201**, then 2560x1440 (briefly 2576x1479) a few seconds later. Never clamp
+  or save layout based on `Screen.width/height` during startup: the plugin waits until the size is unchanged for 1 s,
+  clamps without saving, and saves only cached values set by user actions (never reads UI on quit).
+- uGUI `Text` has no `<noparse>`: user text is escaped by turning `<` into `<<color=#00000000></color>`
+  (`ChatFormat.Escape`), so it never forms a tag and needs no extra glyph.
 - `Application.logMessageReceived` is stripped, so Unity logs do not reach `BepInEx/LogOutput.log`;
   read `%USERPROFILE%\AppData\LocalLow\Irox Games\BongoCat\Player.log` for game errors (`[Multiplayer]` lines).
+
+## Source layout
+- `Plugin.cs`: config, chat hook, entries, unread count, layout cache + saving (debounced 0.5 s, `[LAYOUT]` log),
+  badge-follows-cat, fake messages, diagnostics, `NetPatches` (read-only postfixes for disconnect diagnosis).
+  `SelfTest.cs`: one-click self test (partial of Plugin). `ChatWindow.cs`: chat window, title-bar A-/A+/opacity
+  slider, auto-fade (CanvasGroup), unread badge. `ChatFormat.cs`: name colors + escaping. `DebugPanel.cs`:
+  Ctrl+F10 panel (fake / diagnostics / self test). `DebugLog.cs`: `ChatLogDebug_yyyyMMdd.log`, read-only
+  `Events` subscriptions, per-channel stats. `LogCollector.cs`: archives `Player-prev.log`, "collect all logs".
+  `UiKit.cs`: shared uGUI builders.
+- Debug tools exist only with `[Debug] Enabled = true`. Fake messages go through `AddEntry`/`Append` only —
+  never the game's Bus or `SendSpeech` — carry a `[TEST]` prefix and are never written to ChatHistory.
 
 ## install.ps1
 - Source of the 13 class libraries, in order: `-CorlibSource <folder>` (stop with the reason if it fails
@@ -85,3 +123,14 @@ User's machine: game at `D:\Game\SteamLibrary\steamapps\common\BongoCat`, BepInE
 7. install.ps1 refuses a source with a Linux or stripped mscorlib.
 8. Automatic search finds a usable source on this PC and prints the path it used.
 9. `git grep -i -w -F -f .git/info/forbidden-words` finds nothing.
+10. Debug (`[Debug] Enabled = true`): Ctrl+F10 toggles the panel; fake buttons add `[TEST]` lines locally
+    (nothing in Player.log `[Multiplayer]`, no bubble); "加入房間 ×3" collapses to one line; diagnostics
+    show corlib from `unstripped_corlib`, hook + patch active; `ChatLogDebug_*.log` has MSG lines without chat text.
+11. Window position/size/visibility/font/opacity survive a restart; an off-screen window is pulled back.
+12. Names colored per SteamID, own yellow, system gray; `<b>` text shows literally; copy gives plain text.
+13. Hidden window + new chat -> badge "未讀 N" at the main cat's top-right; click badge or F9 opens and resets it.
+14. Mouse away 3 s -> window fades to 0.3; mouse back -> full opacity at once; FadeDelaySeconds = 0 disables.
+15. In a room: `ChatLogDebug` has `[MSG]` lines and a `[STAT]` line per minute; diagnostics "收到 N 則" grows.
+16. Debug panel "自動測試" -> "全部執行": all 7 pass, test messages removed afterwards.
+17. "收集所有 log" creates `BepInEx/logs/collect_<time>/` with the files listed in the README.
+18. Layout: change values, quit normally, check the cfg; restart and compare `[LAYOUT] 套用後的實際值` with the cfg.
