@@ -2,7 +2,7 @@
 
 Steam 版《Bongo Cat》的 BepInEx 5 插件：把多人連線（Meowtiplayer）的聊天訊息保留下來，放在一個可捲動、可拖曳、可調整大小的聊天室視窗裡。
 
-**純唯讀**：只監聽聊天和房間訊息，不修改任何遊戲數值、點擊數、掉寶、物品或 Steam 庫存，也不送出任何網路訊息。
+**純唯讀**：只監聽聊天和房間訊息，不修改任何遊戲數值、點擊數、掉寶、物品或 Steam 庫存，也不送出任何網路訊息。唯一的例外是「斷線自動重新加入」（`[Network] AutoRejoin`）：掉出房間時用遊戲本來的「加入房間」流程重新加入，只會加入，不建房、不邀請、不送訊息。
 
 ## 為什麼原本的聊天訊息會消失
 
@@ -39,15 +39,23 @@ Steam 版《Bongo Cat》的 BepInEx 5 插件：把多人連線（Meowtiplayer）
 - 「複製全部」、「清空」；點一下單則訊息即複製該則（複製的是純文字，不含顏色標記）
 - 進出房間時插入分隔線；短時間內（預設 5 秒）連續出現多筆「加入房間」時只保留最後一筆
 - 可選：同步寫入 `BepInEx/logs/ChatHistory_yyyyMMdd.txt`
+- **斷線自動重新加入**（預設開啟，`[Network] AutoRejoin`）：自己斷線、遊戲重新加入失敗、Steam 伺服器斷線恢復後不在房間裡時啟動：
+  1. 先等遊戲自己重新加入約 5 秒；成功就什麼都不做
+  2. 原房間還在就重新加入原房間
+  3. 原房間不在了，就找原本同房間的成員（好友的遊戲資訊）現在在哪個房間，加入原成員最多的那個（同樣多時選房主是原成員的）
+  4. 都找不到就隔 10、30、60、120 秒、之後每 5 分鐘再試，最多 30 分鐘
+  - 自己按離開、被要求離開、被踢或封鎖、房間已關閉、自己加入了別的房間時不會啟動（或立刻停止）；每分鐘最多試 3 次加入
+  - 每一步都會在聊天視窗顯示一行灰色訊息，例如「--- 斷線：房間已不存在（DoesntExist），10 秒後找原成員所在的房間 ---」
 - **Debug 工具**（設定檔 `[Debug] Enabled = true` 才會啟用）：
   - `Ctrl+F10` 開關 Debug 面板，有三個分頁：
     - 「假訊息」：產生只存在本機的假訊息（名稱前面有 `[TEST]`，不會送到網路上，也不會寫進 ChatHistory）
-    - 「診斷」：診斷資訊、「複製診斷資訊」、「收集所有 log」（把 Player.log、Player-prev.log、LogOutput.log、今天的 ChatLogDebug 和 ChatHistory、設定檔、診斷資訊複製到 `BepInEx/logs/collect_<時間>/`，只複製不上傳）
-    - 「自動測試」：按「全部執行」自動檢查假訊息、跳脫、加入房間合併、未讀、自動變淡、視窗拉回、設定儲存，測完自動移除測試訊息
+    - 「診斷」：診斷資訊（含自動重新加入的狀態、下次重試時間、快取的原成員人數；離開房間後「最近一分鐘統計」顯示「不在房間裡」）、「複製診斷資訊」、「取消自動重新加入」、「收集所有 log」（把 Player.log、Player-prev.log、LogOutput.log、今天的 ChatLogDebug 和 ChatHistory、設定檔、診斷資訊複製到 `BepInEx/logs/collect_<時間>/`，只複製不上傳）
+    - 「自動測試」：按「全部執行」自動檢查假訊息、跳脫、加入房間合併、未讀、自動變淡、視窗拉回、設定儲存，以及自動重新加入的選房間和啟動條件（只用假資料，不會真的加入房間），共 9 項，測完自動移除測試訊息
   - 寫入 `BepInEx/logs/ChatLogDebug_yyyyMMdd.log`：
     - `[MSG]` 房間訊息的 Channel、發送者 SteamID、長度（聊天內容不記錄；點擊數 channel 2 只統計，其他 channel 每分鐘最多記 20 則）
     - `[STAT]` 每分鐘各 channel 的則數和 bytes
-    - `[NET]` 斷線診斷：Steam 伺服器斷線／連線、自己被踢或離開房間、進入房間失敗、遊戲重新加入房間
+    - `[NET]` 斷線診斷：Steam 伺服器斷線／連線、自己被踢或離開房間、進入房間失敗、遊戲重新加入房間（記錄離開前的房間）、使用者按離開或自己加入房間
+    - `[REJOIN]` 自動重新加入的每一步（和聊天視窗的灰色訊息相同，另外有比較詳細的內部步驟）
     - `[LAYOUT]` 視窗位置、大小、字體、透明度的讀取、套用和存檔
     - 掛鉤失敗、錯誤、進出房間
 - 啟動時把遊戲的 `Player-prev.log` 存一份到 `BepInEx/logs/game/`（最多 20 份），方便事後查問題
@@ -148,6 +156,7 @@ dotnet build -c Release -p:GameDir="C:\Program Files (x86)\Steam\steamapps\commo
 | Log | WriteToFile | false | 同步寫入 `BepInEx\logs\ChatHistory_yyyyMMdd.txt` |
 | Log | ApplyGameLanguageFilter | true | 遊戲設定開啟髒話過濾（Chat Language Filter）時，紀錄也套用同一個過濾 |
 | Log | MergeJoinSeconds | 5 | 幾秒內連續出現多筆「加入房間」時只保留最後一筆（0～60，0 = 不合併） |
+| Network | AutoRejoin | true | 非自願掉出房間時自動重新加入（見「功能」）。只會加入房間，不建房、不邀請、不送訊息 |
 | Debug | Enabled | false | 開啟 Debug 工具（`Ctrl+F10` 面板、`ChatLogDebug_yyyyMMdd.log`、收集 log、自動測試） |
 
 視窗位置、大小、顯示狀態、字體和透明度是插件自動寫回的；手動修改這幾項時請先關閉遊戲，否則可能被覆蓋。

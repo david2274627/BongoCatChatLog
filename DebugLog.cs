@@ -1,20 +1,13 @@
 // Debug 紀錄檔：BepInEx/logs/ChatLogDebug_yyyyMMdd.log（只在 [Debug] Enabled = true 時寫入）。
 // 房間訊息和 Steam 事件只讀取、不修改；聊天（Channel 3）只記長度，不記內容。
-//
-// 為什麼要等遊戲就緒才訂閱：Heathen 的 SteamTools.Events.Init 帶 [RuntimeInitializeOnLoadMethod]，
-// 在第一個場景載入後執行，會把所有靜態事件（OnLobbyChatMsg 等）設成 null。插件比它早啟動，
-// 早訂閱的會被清掉。所以等 SteamMultiplayer.Instance 出現後才訂閱，之後每 2 秒用反射檢查
-// 訂閱還在不在，不在就重新掛上並寫一行 WARN。
+// 事件訂閱在 SteamEvents.cs（Debug 關掉時自動重新加入也需要它們）。
 using System;
 using System.Collections.Generic;
 using System.IO;
-using System.Reflection;
 using System.Text;
 using System.Text.RegularExpressions;
 using BepInEx;
 using Heathen.SteamworksIntegration;
-using Steamworks;
-using SteamTools;
 using UnityEngine;
 
 namespace BongoCatChatLog
@@ -46,22 +39,16 @@ namespace BongoCatChatLog
             else
             {
                 FlushStats();
-                UnhookAll();
                 Write("INFO", "Debug 紀錄停止");
                 Enabled = false;
             }
         }
 
-        // Plugin.Update 每幀呼叫。gameReady = SteamMultiplayer.Instance 已存在
-        public static void Tick(bool gameReady)
+        // Plugin.Update 每幀呼叫
+        public static void Tick()
         {
             if (!Enabled) return;
             float now = Time.unscaledTime;
-            if (gameReady && now >= _nextHookCheck)
-            {
-                _nextHookCheck = now + 2f;
-                EnsureHooks();
-            }
             if (now >= _nextStat)
             {
                 _nextStat = now + StatInterval;
@@ -90,99 +77,7 @@ namespace BongoCatChatLog
             Write("ERROR", message);
         }
 
-        // ---------------- 訂閱（只讀取） ----------------
-
-        private sealed class Sub
-        {
-            public string Name;
-            public Delegate Handler;
-            public Action Add, Remove;
-            public bool Ever;      // 曾經訂閱成功過
-            public int Resubscribed;
-        }
-
-        private static readonly SteamLobbyChatMsgDelegate HChat = OnLobbyChatMsg;
-        private static readonly EResultDelegate HDisconnected = OnServersDisconnected;
-        private static readonly Action HConnected = OnServersConnected;
-        private static readonly SteamServerConnectFailureDelegate HConnectFailure = OnServerConnectFailure;
-        private static readonly SteamLobbyChatUpdateDelegate HChatUpdate = OnLobbyChatUpdate;
-        private static readonly SteamLobbyDataDelegate HAskedToLeave = OnAskedToLeaveLobby;
-        private static readonly SteamLobbyEnterFailedDelegate HEnterFailed = OnLobbyEnterFailed;
-
-        private static List<Sub> _subs;
-        private static List<Sub> Subs => _subs ?? (_subs = new List<Sub>
-        {
-            new Sub { Name = "OnLobbyChatMsg", Handler = HChat, Add = () => Events.OnLobbyChatMsg += HChat, Remove = () => Events.OnLobbyChatMsg -= HChat },
-            new Sub { Name = "OnSteamServersDisconnected", Handler = HDisconnected, Add = () => Events.OnSteamServersDisconnected += HDisconnected, Remove = () => Events.OnSteamServersDisconnected -= HDisconnected },
-            new Sub { Name = "OnSteamServersConnected", Handler = HConnected, Add = () => Events.OnSteamServersConnected += HConnected, Remove = () => Events.OnSteamServersConnected -= HConnected },
-            new Sub { Name = "OnSteamServerConnectFailure", Handler = HConnectFailure, Add = () => Events.OnSteamServerConnectFailure += HConnectFailure, Remove = () => Events.OnSteamServerConnectFailure -= HConnectFailure },
-            new Sub { Name = "OnLobbyChatUpdate", Handler = HChatUpdate, Add = () => Events.OnLobbyChatUpdate += HChatUpdate, Remove = () => Events.OnLobbyChatUpdate -= HChatUpdate },
-            new Sub { Name = "OnAskedToLeaveLobby", Handler = HAskedToLeave, Add = () => Events.OnAskedToLeaveLobby += HAskedToLeave, Remove = () => Events.OnAskedToLeaveLobby -= HAskedToLeave },
-            new Sub { Name = "OnLobbyEnterFailed", Handler = HEnterFailed, Add = () => Events.OnLobbyEnterFailed += HEnterFailed, Remove = () => Events.OnLobbyEnterFailed -= HEnterFailed },
-        });
-
-        private static float _nextHookCheck, _nextStat;
-
-        // 用反射讀事件的 backing field，確認我們的 handler 真的還在呼叫清單裡
-        private static bool IsSubscribed(Sub s)
-        {
-            try
-            {
-                var f = typeof(Events).GetField(s.Name, BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
-                if (f == null) return s.Ever; // 讀不到欄位時只能相信自己訂閱過
-                var d = f.GetValue(null) as Delegate;
-                return d != null && Array.IndexOf(d.GetInvocationList(), s.Handler) >= 0;
-            }
-            catch { return s.Ever; }
-        }
-
-        private static void EnsureHooks()
-        {
-            foreach (var s in Subs)
-            {
-                if (IsSubscribed(s)) continue;
-                try
-                {
-                    s.Add();
-                    if (s.Ever)
-                    {
-                        s.Resubscribed++;
-                        Write("WARN", $"Events.{s.Name} 的訂閱被清掉了，已重新掛上（第 {s.Resubscribed} 次）");
-                    }
-                    else Write("INFO", $"已掛上 Events.{s.Name}（只讀取）");
-                    s.Ever = true;
-                }
-                catch (Exception e)
-                {
-                    Error($"掛上 Events.{s.Name} 失敗: {e.Message}");
-                }
-            }
-        }
-
-        private static void UnhookAll()
-        {
-            foreach (var s in Subs)
-            {
-                if (!s.Ever) continue;
-                try { s.Remove(); } catch { }
-                s.Ever = false;
-            }
-        }
-
-        public static bool LobbyMsgHooked => Subs[0].Ever && IsSubscribed(Subs[0]);
-
-        public static string HookSummary()
-        {
-            var sb = new StringBuilder();
-            foreach (var s in Subs)
-            {
-                string state = !s.Ever ? "未掛上" : IsSubscribed(s) ? "已掛上" : "被清掉（2 秒內會重新掛上）";
-                sb.Append($"  Events.{s.Name}：{state}");
-                if (s.Resubscribed > 0) sb.Append($"（重新掛上 {s.Resubscribed} 次）");
-                sb.AppendLine();
-            }
-            return sb.ToString();
-        }
+        private static float _nextStat;
 
         // ---------------- 房間訊息統計 ----------------
 
@@ -195,7 +90,24 @@ namespace BongoCatChatLog
         private static readonly SortedDictionary<string, ChStat> _stats = new SortedDictionary<string, ChStat>(StringComparer.Ordinal);
         private static string _lastStatLine = "";
 
-        public static string LastStatLine => _lastStatLine;
+        private static ulong _statLobby; // 最近一次統計時所在的房間
+
+        // 不在房間裡（或已換到別的房間）時不顯示舊的統計
+        public static string LastStatLine
+        {
+            get
+            {
+                ulong cur = CurrentLobbyId();
+                if (cur == 0) return "不在房間裡";
+                if (_lastStatLine.Length == 0 || cur != _statLobby) return "（這個房間還沒有統計，每 60 秒更新一次）";
+                return _lastStatLine;
+            }
+        }
+
+        internal static ulong CurrentLobbyId()
+        {
+            try { return LobbyData.Current.IsValid ? LobbyData.Current.SteamId.m_SteamID : 0; } catch { return 0; }
+        }
 
         private static ChStat Stat(string channel)
         {
@@ -215,11 +127,12 @@ namespace BongoCatChatLog
                 parts.Add(p);
             }
             _lastStatLine = $"{DateTime.Now:HH:mm:ss} " + string.Join("；", parts.ToArray());
+            _statLobby = CurrentLobbyId();
             Write("STAT", $"過去 {StatInterval:0} 秒：" + string.Join("；", parts.ToArray()));
             _stats.Clear();
         }
 
-        private static void OnLobbyChatMsg(LobbyChatMsg msg)
+        internal static void OnLobbyChatMsg(LobbyChatMsg msg)
         {
             try
             {
@@ -275,32 +188,6 @@ namespace BongoCatChatLog
             try { return LobbyInfo(LobbyData.Current); } catch { return "lobby=（讀取失敗）"; }
         }
 
-        private static void Net(string message) => Write("NET", message);
-
-        private static void OnServersDisconnected(EResult result) =>
-            Net($"Steam 伺服器斷線 result={result}({(int)result}) {CurrentLobbyInfo()}");
-
-        private static void OnServersConnected() =>
-            Net($"Steam 伺服器已連線 {CurrentLobbyInfo()}");
-
-        private static void OnServerConnectFailure(EResult result, bool retrying) =>
-            Net($"Steam 伺服器連線失敗 result={result}({(int)result}) retrying={retrying} {CurrentLobbyInfo()}");
-
-        // 別人的進出留到 v0.3.0；這裡只記和自己有關的狀態變化（Left、Disconnected、Kicked、Banned…）
-        private static void OnLobbyChatUpdate(LobbyData lobby, UserData user, EChatMemberStateChange changes)
-        {
-            try
-            {
-                if (user.id.m_SteamID != UserData.Me.id.m_SteamID) return;
-                Net($"自己的房間狀態變化：{changes}({(int)changes}) {LobbyInfo(lobby)}");
-            }
-            catch (Exception e) { Error($"記錄 OnLobbyChatUpdate 失敗: {e.Message}"); }
-        }
-
-        private static void OnAskedToLeaveLobby(LobbyData lobby) =>
-            Net($"被要求離開房間（Events.OnAskedToLeaveLobby） {LobbyInfo(lobby)}");
-
-        private static void OnLobbyEnterFailed(LobbyData lobby, EChatRoomEnterResponse response) =>
-            Net($"進入房間失敗：{response}({(int)response}) {LobbyInfo(lobby)}");
+        internal static void Net(string message) => Write("NET", message);
     }
 }

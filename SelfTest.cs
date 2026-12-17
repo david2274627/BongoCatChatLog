@@ -118,6 +118,11 @@ namespace BongoCatChatLog
             int restored = ReadConfigInt(cfg, "FontSize");
             log.Add(7, "設定儲存", saved == f0 + delta && restored == f0,
                 $"字體 {f0} → {f0 + delta}，0.5 秒後設定檔 FontSize={saved}（應為 {f0 + delta}）；還原後 FontSize={restored}（應為 {f0}）");
+            show(); yield return null;
+
+            // 8、9. 自動重新加入：只測純函式，用假的成員和房間資料，不會真的加入房間
+            Run(log, 8, "自動重新加入：選房間", TestRejoinChoose);
+            Run(log, 9, "自動重新加入：啟動條件與重試間隔", TestRejoinStart);
 
             // 收尾：移除測試訊息、還原視窗狀態
             int removed = RemoveSelfTestEntries();
@@ -146,6 +151,82 @@ namespace BongoCatChatLog
             try { ok = test(out detail); }
             catch (Exception e) { ok = false; detail = "例外：" + e.Message; }
             log.Add(n, name, ok, detail);
+        }
+
+        // ---- 8. 選房間（假資料）----
+        private static bool TestRejoinChoose(out string detail)
+        {
+            const uint App = 100, OtherApp = 200;
+            var orig = new HashSet<ulong> { 1, 2, 3, 4, 5 };
+            Func<ulong, ulong> noOwner = _ => 0;
+            var fails = new List<string>();
+            MemberLobby M(ulong member, ulong lobby, uint app = App) =>
+                new MemberLobby { Member = member, MemberName = "成員" + member, Lobby = lobby, AppId = app };
+
+            // a. 原成員最多的房間優先（9 不是原成員，不算）
+            var seen = new List<MemberLobby> { M(1, 1000), M(2, 2000), M(3, 2000), M(9, 1000), M(4, 0) };
+            var c = RejoinPlanner.Choose(orig, seen, App, null, noOwner);
+            if (c == null || c.Lobby != 2000 || c.OriginalMembers != 2) fails.Add($"a 最多原成員：得到 {c?.Lobby}（應為 2000）");
+
+            // b. 同樣多時選房主是原成員的
+            seen = new List<MemberLobby> { M(1, 1000), M(2, 3000) };
+            c = RejoinPlanner.Choose(orig, seen, App, null, id => id == 3000 ? 2UL : 99UL);
+            if (c == null || c.Lobby != 3000 || !c.OwnerIsOriginal || c.ViaName != "成員2") fails.Add($"b 同分選房主是原成員：得到 {c?.Lobby}（應為 3000）");
+
+            // c. 同分且房主都不是原成員 → 房間 ID 較小的（結果固定）
+            c = RejoinPlanner.Choose(orig, seen, App, null, noOwner);
+            if (c == null || c.Lobby != 1000) fails.Add($"c 同分固定順序：得到 {c?.Lobby}（應為 1000）");
+
+            // d. 黑名單排除；別的遊戲排除；全被排除時回傳 null
+            seen = new List<MemberLobby> { M(1, 1000), M(2, 1000), M(3, 2000), M(4, 4000, OtherApp), M(5, 4000, OtherApp) };
+            c = RejoinPlanner.Choose(orig, seen, App, new HashSet<ulong> { 1000 }, noOwner);
+            if (c == null || c.Lobby != 2000) fails.Add($"d 黑名單／別的遊戲：得到 {c?.Lobby}（應為 2000）");
+            c = RejoinPlanner.Choose(orig, seen, App, new HashSet<ulong> { 1000, 2000 }, noOwner);
+            if (c != null) fails.Add($"d 全部排除：得到 {c.Lobby}（應為沒有）");
+
+            // e. 同一位成員重複出現只算一次
+            seen = new List<MemberLobby> { M(1, 1000), M(1, 1000), M(2, 2000), M(3, 2000) };
+            c = RejoinPlanner.Choose(orig, seen, App, null, noOwner);
+            if (c == null || c.Lobby != 2000) fails.Add($"e 重複成員：得到 {c?.Lobby}（應為 2000）");
+
+            detail = fails.Count == 0 ? "最多原成員、同分選房主、固定順序、黑名單、別的遊戲、重複成員共 6 種情況都正確" : string.Join("；", fails.ToArray());
+            return fails.Count == 0;
+        }
+
+        // ---- 9. 啟動條件與重試間隔（假資料）----
+        private static bool TestRejoinStart(out string detail)
+        {
+            var fails = new List<string>();
+            StartContext Ctx(bool noRejoin = false, bool inLobby = false, bool enabled = true, int change = RejoinPlanner.Disconnected, bool hasOriginal = true) =>
+                new StartContext { Enabled = enabled, InLobby = inLobby, NoRejoin = noRejoin, NoRejoinReason = noRejoin ? "使用者自己離開房間" : "", HasOriginal = hasOriginal, StateChange = change };
+            void Expect(string name, RejoinTrigger t, StartContext ctx, bool want)
+            {
+                bool got = RejoinPlanner.ShouldStart(t, ctx, out var why);
+                if (got != want) fails.Add($"{name}：得到 {(got ? "啟動" : "不啟動")}（{why}）");
+            }
+
+            Expect("掉線 Disconnected", RejoinTrigger.SelfDisconnected, Ctx(), true);
+            Expect("遊戲重新加入失敗", RejoinTrigger.GameRejoinFailed, Ctx(change: 0), true);
+            Expect("Steam 恢復但不在房間", RejoinTrigger.ServersReconnected, Ctx(change: 0), true);
+            Expect("自願離開", RejoinTrigger.SelfDisconnected, Ctx(noRejoin: true), false);
+            Expect("自願離開後遊戲重新加入失敗", RejoinTrigger.GameRejoinFailed, Ctx(noRejoin: true, change: 0), false);
+            Expect("被踢 Kicked", RejoinTrigger.SelfDisconnected, Ctx(change: RejoinPlanner.Kicked), false);
+            Expect("被封鎖 Banned", RejoinTrigger.SelfDisconnected, Ctx(change: RejoinPlanner.Banned | RejoinPlanner.Disconnected), false);
+            Expect("Left 不是掉線", RejoinTrigger.SelfDisconnected, Ctx(change: RejoinPlanner.Left), false);
+            Expect("已經在別的房間", RejoinTrigger.SelfDisconnected, Ctx(inLobby: true), false);
+            Expect("AutoRejoin 關閉", RejoinTrigger.SelfDisconnected, Ctx(enabled: false), false);
+            Expect("沒有原房間資料", RejoinTrigger.ServersReconnected, Ctx(hasOriginal: false, change: 0), false);
+
+            var wantDelays = new[] { 10f, 30f, 60f, 120f, 300f, 300f };
+            for (int i = 0; i < wantDelays.Length; i++)
+                if (RejoinPlanner.BackoffSeconds(i) != wantDelays[i]) fails.Add($"第 {i + 1} 次重試間隔 {RejoinPlanner.BackoffSeconds(i)}（應為 {wantDelays[i]}）");
+
+            var times = new List<float> { 100f, 110f, 120f };
+            if (RejoinPlanner.JoinAllowed(times, 130f)) fails.Add("1 分鐘內第 4 次加入應該被擋下");
+            if (!RejoinPlanner.JoinAllowed(times, 161f)) fails.Add("超過 1 分鐘後應該可以再加入");
+
+            detail = fails.Count == 0 ? "11 種啟動條件、重試間隔 10/30/60/120/300 秒、每分鐘最多 3 次都正確" : string.Join("；", fails.ToArray());
+            return fails.Count == 0;
         }
 
         private static string LineText(GameObject line)

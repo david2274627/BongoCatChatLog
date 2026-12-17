@@ -10,6 +10,14 @@ thread; this repo is where implementation happens. Reply to the user in Traditio
 ## Hard rules
 - **Read-only plugin.** Never modify game values, Bongo Count, drops/timers, items, inventory or network
   messages. Only observe chat (lobby chat channel 3) and draw UI / write local text logs.
+  There are exactly **two exceptions** (decided by the user), nothing else:
+  (a) v0.4.0 type-to-send: only the chat text the user typed in the plugin window, sent through the game's own
+  `SteamMultiplayer.SendSpeech`;
+  (b) `[Network] AutoRejoin` (v0.2.1): may only **join** a lobby through the game's own join path
+  (`LobbyData.Join(lobby, callback)`, same as the friend list's "Join"), plus read-only lookups
+  (`LobbyData.RequestData`, `SteamFriends.GetFriendGamePlayed`, `SteamMatchmaking.GetLobbyOwner`).
+  Never create lobbies, invite, leave, send chat, or set lobby/member data. Harmony patches on the game's lobby
+  flow are prefixes/postfixes that only log or note "voluntary leave"; they never change arguments or skip the original.
 - `tools/install.ps1` must stay **ASCII-only** (Windows PowerShell 5.1 reads BOM-less UTF-8 as Big5 and
   fails to parse Chinese strings). Same trap for editing: do not round-trip UTF-8 source files through
   `Get-Content`/`Set-Content` in PowerShell 5.1.
@@ -45,6 +53,17 @@ thread; this repo is where implementation happens. Reply to the user in Traditio
   `OnSteamServerConnectFailure(EResult, bool retrying)`, `OnLobbyChatUpdate(LobbyData, UserData, EChatMemberStateChange)`,
   `OnAskedToLeaveLobby(LobbyData)`, `OnLobbyEnterFailed(LobbyData, EChatRoomEnterResponse)`. Game methods (private):
   `MultiplayerLobby.AskedToLeave/OnLobbyEntered(LobbyData)`, `LastLobbyJoin.RejoinCurrentLobby()`.
+- Game's own rejoin (`LastLobbyJoin`): on self `Disconnected(4)` it calls `RejoinCurrentLobby()` = `Current.Leave()` +
+  `RequestData()`, then `OnLastLobbyInfoReceived` -> static `LobbyData.Join`. On `OnLobbyEnterFailed` it clears the
+  rejoin and `PlayerPrefs.DeleteKey("LAST_LOBBY")` — **no retry, no message**. `OnSteamServersConnected` -> `OnReconnect`.
+  Private `_awaitingLobbyData` = its rejoin is still waiting for lobby data.
+- Leave/join entry points: `LeaveLobby.Leave()` (leave button), `BattleRoyale.EliminateSelf/BattleWon` (mode ends ->
+  `Leave()`), `FriendListEntry.Join()`, `JoinRequestJoiner.OnJoinRequest`, `LobbyIdJoin.JoinLobby/TryJoinRandom`,
+  `DiscordManager.JoinLobby` (static), `CommandLineJoiner`, `MultiplayerLobby.Create()`.
+  `MultiplayerLobby.OnLobbyEntered` leaves again if `KickListContains(Me)` or `IsClosedLobby`.
+- Heathen's `OnLobbyDataUpdate` does not pass `m_bSuccess`; to learn whether a lobby still exists, register
+  `Steamworks.Callback<LobbyDataUpdate_t>` (success = 0 -> gone). Friends' lobby: `SteamFriends.GetFriendGamePlayed`
+  -> `FriendGameInfo_t.m_steamIDLobby` / `m_gameID.AppID()`.
 - Main cat: `BongoCat.MainCat.Instance` (public static). The cat is UI: `MainCat._draggable` (`BongoCat.Draggable`)
   holds `_rectTransform`; convert its world corners with `RectTransformUtility.WorldToScreenPoint`.
 - Transparent window click-through: `TransparentWindow.MouseOnObject()` uses `EventSystem.RaycastAll`,
@@ -84,11 +103,14 @@ The game build is heavily stripped:
 
 ## Source layout
 - `Plugin.cs`: config, chat hook, entries, unread count, layout cache + saving (debounced 0.5 s, `[LAYOUT]` log),
-  badge-follows-cat, fake messages, diagnostics, `NetPatches` (read-only postfixes for disconnect diagnosis).
+  badge-follows-cat, fake messages, diagnostics.
+  `SteamEvents.cs`: read-only `SteamTools.Events` subscriptions (re-checked every 2 s) + `Callback<LobbyDataUpdate_t>`,
+  forwarded to `DebugLog` and `AutoRejoin`. `NetPatches.cs`: prefixes/postfixes on the game's lobby flow (log, voluntary
+  leave, user join, kick list). `AutoRejoin.cs`: rejoin state machine (`[REJOIN]` log + gray chat notices).
+  `RejoinPlanner.cs`: pure decision functions (start conditions, room choice, backoff, rate limit) used by self tests 8-9.
   `SelfTest.cs`: one-click self test (partial of Plugin). `ChatWindow.cs`: chat window, title-bar A-/A+/opacity
   slider, auto-fade (CanvasGroup), unread badge. `ChatFormat.cs`: name colors + escaping. `DebugPanel.cs`:
-  Ctrl+F10 panel (fake / diagnostics / self test). `DebugLog.cs`: `ChatLogDebug_yyyyMMdd.log`, read-only
-  `Events` subscriptions, per-channel stats. `LogCollector.cs`: archives `Player-prev.log`, "collect all logs".
+  Ctrl+F10 panel (fake / diagnostics / self test). `DebugLog.cs`: `ChatLogDebug_yyyyMMdd.log`, per-channel stats. `LogCollector.cs`: archives `Player-prev.log`, "collect all logs".
   `UiKit.cs`: shared uGUI builders.
 - Debug tools exist only with `[Debug] Enabled = true`. Fake messages go through `AddEntry`/`Append` only —
   never the game's Bus or `SendSpeech` — carry a `[TEST]` prefix and are never written to ChatHistory.
@@ -131,6 +153,10 @@ User's machine: game at `D:\Game\SteamLibrary\steamapps\common\BongoCat`, BepInE
 13. Hidden window + new chat -> badge "未讀 N" at the main cat's top-right; click badge or F9 opens and resets it.
 14. Mouse away 3 s -> window fades to 0.3; mouse back -> full opacity at once; FadeDelaySeconds = 0 disables.
 15. In a room: `ChatLogDebug` has `[MSG]` lines and a `[STAT]` line per minute; diagnostics "收到 N 則" grows.
-16. Debug panel "自動測試" -> "全部執行": all 7 pass, test messages removed afterwards.
+16. Debug panel "自動測試" -> "全部執行": all 9 pass, test messages removed afterwards.
 17. "收集所有 log" creates `BepInEx/logs/collect_<time>/` with the files listed in the README.
 18. Layout: change values, quit normally, check the cfg; restart and compare `[LAYOUT] 套用後的實際值` with the cfg.
+19. AutoRejoin: in a room, disable the network adapter ~30-60 s, re-enable -> `[REJOIN]` lines and gray notices;
+    the plugin waits ~5 s for the game, then rejoins the old room or a room with the most old members.
+    Pressing the game's leave button never triggers it. Diagnostics show the state; "取消自動重新加入" stops it.
+20. After leaving a room, diagnostics "最近一分鐘統計" shows 「不在房間裡」.

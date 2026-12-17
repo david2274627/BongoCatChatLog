@@ -1,7 +1,7 @@
 // Debug 面板（Ctrl+F10，[Debug] Enabled = true 時才有）：
 //   假訊息：只在本機產生，走插件內部的 Append 流程，不會呼叫遊戲的 Bus 或 SendSpeech
-//   診斷：診斷資訊、複製、收集所有 log
-//   自動測試：一鍵跑完 7 項檢查，結果也寫進 Debug 紀錄檔的 [SELFTEST]
+//   診斷：診斷資訊、複製、收集所有 log、取消自動重新加入
+//   自動測試：一鍵跑完 9 項檢查，結果也寫進 Debug 紀錄檔的 [SELFTEST]
 using System;
 using UnityEngine;
 using UnityEngine.UI;
@@ -15,6 +15,7 @@ namespace BongoCatChatLog
         public Func<string> GetDiagnostics;
         public Func<string> CollectLogs;
         public Action<Action<string>> RunSelfTest; // 參數：進度回呼（目前的結果全文）
+        public Action CancelRejoin;
 
         private Canvas _canvas;
         private RectTransform _panel;
@@ -41,7 +42,7 @@ namespace BongoCatChatLog
             _panel = NewRect("DebugPanel", _canvas.transform);
             _panel.anchorMin = _panel.anchorMax = _panel.pivot = new Vector2(0, 1);
             _panel.anchoredPosition = new Vector2(480, -40);
-            _panel.sizeDelta = new Vector2(460, 460);
+            _panel.sizeDelta = new Vector2(480, 560);
             _panel.gameObject.AddComponent<Image>().color = new Color(0.12f, 0.06f, 0.06f, 0.92f);
 
             var titleBar = NewRect("TitleBar", _panel);
@@ -120,6 +121,12 @@ namespace BongoCatChatLog
                 _collectText.text = r;
                 ShowStatus("已收集 log");
             }, 13);
+            NewButton(row, "取消自動重新加入", 140, () =>
+            {
+                CancelRejoin?.Invoke();
+                _nextRefresh = 0;
+                ShowStatus("已取消自動重新加入");
+            }, 13);
 
             _collectText = NewText("Collect", _pageDiag, "", TextAnchor.UpperLeft, 11);
             Stretch(_collectText.rectTransform, new Vector2(0, 1), new Vector2(1, 1), new Vector2(0, -70), new Vector2(0, -28));
@@ -149,7 +156,8 @@ namespace BongoCatChatLog
             }, 14);
 
             _testText = NewText("Result", _pageTest,
-                "按「全部執行」會依序自動檢查：假訊息、跳脫、加入房間合併、未讀、自動變淡、視窗拉回、設定儲存。\n" +
+                "按「全部執行」會依序自動檢查：假訊息、跳脫、加入房間合併、未讀、自動變淡、視窗拉回、設定儲存、" +
+                "自動重新加入的選房間和啟動條件（只用假資料，不會真的加入房間）。\n" +
                 "測試訊息帶 [TEST]，測完自動移除，不寫進 ChatHistory。測試期間視窗會短暫顯示或隱藏。",
                 TextAnchor.UpperLeft, 12);
             _testText.supportRichText = true;

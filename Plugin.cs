@@ -1,5 +1,6 @@
 // BongoCatChatLog — 把 Bongo Cat 多人連線的聊天訊息留存成可捲動的聊天室視窗。
 // 唯讀：只監聽聊天（channel 3）與房間訊息，不修改任何遊戲數值、物品，也不送出任何網路訊息。
+// 唯一的例外是 AutoRejoin（AutoRejoin.cs）：掉線時呼叫遊戲本來的「加入房間」流程，只加入，不建房、不邀請、不送訊息。
 using System;
 using System.Collections.Generic;
 using System.IO;
@@ -22,7 +23,7 @@ namespace BongoCatChatLog
     {
         public const string Guid = "local.bongocat.chatlog";
         public const string Name = "Bongo Cat Chat Log";
-        public const string Version = "0.2.0";
+        public const string Version = "0.2.1";
 
         internal static Plugin Instance;
         internal static ManualLogSource Log;
@@ -45,6 +46,9 @@ namespace BongoCatChatLog
         private ConfigEntry<int> _maxMessages;
         private ConfigEntry<float> _mergeJoinSeconds;
         private ConfigEntry<bool> _debugEnabled;
+        private ConfigEntry<bool> _autoRejoin;
+
+        private AutoRejoin _rejoin;
 
         // ---- 狀態 ----
         private readonly List<ChatEntry> _entries = new List<ChatEntry>();
@@ -146,11 +150,18 @@ namespace BongoCatChatLog
             _debugEnabled = Bind("Debug", "Enabled", false,
                 "開啟 Debug 工具：Ctrl+F10 面板（假訊息、診斷、自動測試、收集 log）與 BepInEx/logs/ChatLogDebug_yyyyMMdd.log");
 
-            // Debug 紀錄檔先開（只寫檔）；房間事件等遊戲就緒後才訂閱（見 DebugLog）
+            _autoRejoin = Bind("Network", "AutoRejoin", true,
+                "非自願掉出房間時（斷線、遊戲重新加入失敗）自動重新加入：原房間還在就加入原房間，否則加入原成員所在的房間。" +
+                "只會「加入」房間（和按好友清單的加入一樣），不建房、不邀請、不送訊息。自己按離開、被要求離開或被踢時不會啟動");
+
+            // Debug 紀錄檔先開（只寫檔）；房間事件等遊戲就緒後才訂閱（見 SteamEvents）
             DebugLog.SetEnabled(_debugEnabled.Value);
             LogCollector.ArchivePreviousPlayerLog();
 
             _busCallback = OnChatReceived;
+
+            _rejoin = new AutoRejoin { IsEnabled = () => _autoRejoin.Value, Notice = AddSystem };
+            SteamEvents.Rejoin = _rejoin;
 
             // 版面快取 = 設定檔的值
             _layPos = new Vector2(_windowX.Value, _windowY.Value);
@@ -250,6 +261,7 @@ namespace BongoCatChatLog
             FlushUnwrittenJoin();
             SaveOnExit("OnDestroy");
             Unhook();
+            SteamEvents.UnhookAll();
             DebugLog.SetEnabled(false);
         }
 
@@ -269,7 +281,9 @@ namespace BongoCatChatLog
                 Unhook();
                 if (mp != null) Hook(mp);
             }
-            DebugLog.Tick(mp != null);
+            SteamEvents.Tick(mp != null);
+            DebugLog.Tick();
+            _rejoin.Tick();
 
             StartupClampTick();
             TrackLobbyChanges();
@@ -498,6 +512,7 @@ namespace BongoCatChatLog
                 _debugPanel.GetDiagnostics = BuildDiagnostics;
                 _debugPanel.CollectLogs = () => LogCollector.CollectAll(BuildDiagnostics(), Config.ConfigFilePath);
                 _debugPanel.RunSelfTest = StartSelfTest;
+                _debugPanel.CancelRejoin = () => _rejoin.Cancel();
                 _debugPanel.Build();
             }
             if (!on && _debugPanel != null) _debugPanel.Visible = false;
@@ -593,11 +608,12 @@ namespace BongoCatChatLog
             }
             catch (Exception e) { patch = "讀取失敗 " + e.GetType().Name; }
             sb.AppendLine($"SendSpeech Harmony patch：{patch}");
-            sb.AppendLine($"斷線診斷 Harmony patch：{NetPatches.Summary}");
+            sb.AppendLine($"房間流程 Harmony patch：{NetPatches.Summary}");
             sb.AppendLine($"房間訊息（Events.OnLobbyChatMsg）：收到 {DebugLog.LobbyMsgCount} 則");
-            sb.Append(DebugLog.HookSummary());
-            if (!string.IsNullOrEmpty(DebugLog.LastStatLine)) sb.AppendLine($"最近一分鐘統計：{DebugLog.LastStatLine}");
+            sb.Append(SteamEvents.HookSummary());
+            sb.AppendLine($"最近一分鐘統計：{DebugLog.LastStatLine}");
             sb.AppendLine($"房間：{DebugLog.CurrentLobbyInfo()}");
+            sb.Append(_rejoin.Describe());
 
             sb.AppendLine($"entries：{_entries.Count}（畫面 {_window.LineCount} 行），未讀 {_unread}");
             sb.AppendLine($"視窗：{DescribeWindow()}");
@@ -847,47 +863,5 @@ namespace BongoCatChatLog
         {
             Plugin.Instance?.OnOwnSpeechSent(text);
         }
-    }
-
-    // 斷線診斷：記錄遊戲自己處理離開／重新加入房間的時機。全部是 Postfix，只記錄，不改參數也不改行為。
-    // 個別套用，某個方法在遊戲更新後不見了也不會影響其他 patch。
-    internal static class NetPatches
-    {
-        public static string Summary { get; private set; } = "未套用";
-
-        public static void Apply(Harmony harmony)
-        {
-            var ok = new List<string>();
-            var failed = new List<string>();
-            TryPatch(harmony, "BongoCat.Multiplayer.MultiplayerLobby", "AskedToLeave", nameof(AfterAskedToLeave), ok, failed);
-            TryPatch(harmony, "BongoCat.Multiplayer.MultiplayerLobby", "OnLobbyEntered", nameof(AfterLobbyEntered), ok, failed);
-            TryPatch(harmony, "BongoCat.Multiplayer.LastLobbyJoin", "RejoinCurrentLobby", nameof(AfterRejoin), ok, failed);
-            Summary = $"已套用 {ok.Count} 個" + (failed.Count > 0 ? $"，失敗：{string.Join(", ", failed.ToArray())}" : "");
-            if (failed.Count > 0) DebugLog.Error("斷線診斷 patch 失敗：" + string.Join(", ", failed.ToArray()));
-        }
-
-        private static void TryPatch(Harmony harmony, string typeName, string method, string postfix, List<string> ok, List<string> failed)
-        {
-            string label = typeName.Substring(typeName.LastIndexOf('.') + 1) + "." + method;
-            try
-            {
-                var type = AccessTools.TypeByName(typeName);
-                var target = type == null ? null : AccessTools.Method(type, method);
-                if (target == null) { failed.Add(label + "（找不到）"); return; }
-                harmony.Patch(target, postfix: new HarmonyMethod(typeof(NetPatches), postfix));
-                ok.Add(label);
-            }
-            catch (Exception e) { failed.Add($"{label}（{e.GetType().Name}）"); }
-        }
-
-        private static void AfterAskedToLeave(LobbyData __0) =>
-            DebugLog.Write("NET", $"遊戲 MultiplayerLobby.AskedToLeave {DebugLog.LobbyInfo(__0)}");
-
-        // 遊戲在這裡會因為 kick list 或房間已關閉而離開；記下處理後目前的房間狀態
-        private static void AfterLobbyEntered(LobbyData __0) =>
-            DebugLog.Write("NET", $"遊戲 MultiplayerLobby.OnLobbyEntered {DebugLog.LobbyInfo(__0)}；處理後目前 {DebugLog.CurrentLobbyInfo()}");
-
-        private static void AfterRejoin() =>
-            DebugLog.Write("NET", $"遊戲 LastLobbyJoin.RejoinCurrentLobby（重新加入目前房間） {DebugLog.CurrentLobbyInfo()}");
     }
 }
