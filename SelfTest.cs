@@ -197,8 +197,10 @@ namespace BongoCatChatLog
         private static bool TestRejoinStart(out string detail)
         {
             var fails = new List<string>();
-            StartContext Ctx(bool noRejoin = false, bool inLobby = false, bool enabled = true, int change = RejoinPlanner.Disconnected, bool hasOriginal = true) =>
-                new StartContext { Enabled = enabled, InLobby = inLobby, NoRejoin = noRejoin, NoRejoinReason = noRejoin ? "使用者自己離開房間" : "", HasOriginal = hasOriginal, StateChange = change };
+            StartContext Ctx(bool noRejoin = false, bool inLobby = false, bool enabled = true, int change = RejoinPlanner.Disconnected, bool hasOriginal = true,
+                             bool outAtDisconnect = false, float ageSeconds = 3f) =>
+                new StartContext { Enabled = enabled, InLobby = inLobby, NoRejoin = noRejoin, NoRejoinReason = noRejoin ? "使用者自己離開房間" : "", HasOriginal = hasOriginal, StateChange = change,
+                                   OutOfLobbyAtServerDisconnect = outAtDisconnect, OriginalAgeSeconds = ageSeconds };
             void Expect(string name, RejoinTrigger t, StartContext ctx, bool want)
             {
                 bool got = RejoinPlanner.ShouldStart(t, ctx, out var why);
@@ -216,6 +218,10 @@ namespace BongoCatChatLog
             Expect("已經在別的房間", RejoinTrigger.SelfDisconnected, Ctx(inLobby: true), false);
             Expect("AutoRejoin 關閉", RejoinTrigger.SelfDisconnected, Ctx(enabled: false), false);
             Expect("沒有原房間資料", RejoinTrigger.ServersReconnected, Ctx(hasOriginal: false, change: 0), false);
+            Expect("Steam 斷線時不在房間", RejoinTrigger.ServersReconnected, Ctx(change: 0, outAtDisconnect: true), false);
+            Expect("原房間快取過期（11 分鐘）", RejoinTrigger.ServersReconnected, Ctx(change: 0, ageSeconds: 11 * 60f), false);
+            Expect("原房間快取過期後遊戲重新加入失敗", RejoinTrigger.GameRejoinFailed, Ctx(change: 0, ageSeconds: 11 * 60f), false);
+            Expect("快取 9 分鐘仍可用", RejoinTrigger.ServersReconnected, Ctx(change: 0, ageSeconds: 9 * 60f), true);
 
             var wantDelays = new[] { 10f, 30f, 60f, 120f, 300f, 300f };
             for (int i = 0; i < wantDelays.Length; i++)
@@ -225,7 +231,7 @@ namespace BongoCatChatLog
             if (RejoinPlanner.JoinAllowed(times, 130f)) fails.Add("1 分鐘內第 4 次加入應該被擋下");
             if (!RejoinPlanner.JoinAllowed(times, 161f)) fails.Add("超過 1 分鐘後應該可以再加入");
 
-            detail = fails.Count == 0 ? "11 種啟動條件、重試間隔 10/30/60/120/300 秒、每分鐘最多 3 次都正確" : string.Join("；", fails.ToArray());
+            detail = fails.Count == 0 ? "15 種啟動條件（含斷線時不在房間、快取過期）、重試間隔 10/30/60/120/300 秒、每分鐘最多 3 次都正確" : string.Join("；", fails.ToArray());
             return fails.Count == 0;
         }
 

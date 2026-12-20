@@ -160,3 +160,7 @@ User's machine: game at `D:\Game\SteamLibrary\steamapps\common\BongoCat`, BepInE
     the plugin waits ~5 s for the game, then rejoins the old room or a room with the most old members.
     Pressing the game's leave button never triggers it. Diagnostics show the state; "取消自動重新加入" stops it.
 20. After leaving a room, diagnostics "最近一分鐘統計" shows 「不在房間裡」.
+21. Not in a room for 10+ min, then a Steam disconnect/reconnect -> no rejoin; `[REJOIN] 不啟動：斷線時不在房間裡`.
+    Giving up, "取消自動重新加入" and the leave button clear the cached old room and members.
+22. `AutoRejoin = false`, restart, disconnect 60-90 s in a room -> no plugin join; diagnostics 「AutoRejoin：關閉」;
+    `[REJOIN]` only 「不啟動：AutoRejoin 已關閉」.

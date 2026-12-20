@@ -33,7 +33,12 @@ namespace BongoCatChatLog
         private ulong _originalLobby;
         private readonly HashSet<ulong> _originalMembers = new HashSet<ulong>();
         private float _nextCache;
+        private float _lastCacheAt = -9999f; // 最後一次在房間裡更新快取的時間
         private bool _originalKnownGone;
+
+        // Steam 伺服器斷線期間；斷線當下是否不在房間裡（恢復時用來判斷要不要啟動）
+        private bool _serversDown;
+        private bool _outOfLobbyAtServerDisconnect;
 
         // 不啟動的原因（自願離開等）；進入任何房間後清除
         private bool _noRejoin;
@@ -50,6 +55,10 @@ namespace BongoCatChatLog
         // 查詢原成員所在的房間
         private readonly List<MemberLobby> _seen = new List<MemberLobby>();
         private readonly Dictionary<ulong, bool?> _probe = new Dictionary<ulong, bool?>();
+        // 每輪查到的每位原成員（只用來寫 [REJOIN] 明細）
+        private sealed class Looked { public ulong Member; public string Name; public bool HasGame; public ulong Lobby; public uint AppId; }
+        private readonly List<Looked> _looked = new List<Looked>();
+        private uint _appId;
 
         // 進行中的加入
         private ulong _target;
@@ -86,7 +95,9 @@ namespace BongoCatChatLog
             if (Active) sb.Append($"，已試 {(Now - _startedAt) / 60f:0.0} 分鐘、找不到 {_failures} 次（原因：{_startReason}）");
             sb.AppendLine();
             sb.AppendLine($"  已快取的原房間：{(_originalLobby == 0 ? "無" : _originalLobby.ToString())}" +
-                          $"{(_originalKnownGone ? "（已不存在）" : "")}，原成員 {_originalMembers.Count} 人（不含自己）");
+                          $"{(_originalKnownGone ? "（已不存在）" : "")}，原成員 {_originalMembers.Count} 人（不含自己）" +
+                          (_originalLobby != 0 && DebugLog.CurrentLobbyId() == 0
+                              ? $"，{(Now - _lastCacheAt) / 60f:0.0} 分鐘前更新（超過 {RejoinPlanner.OriginalStaleAfter / 60f:0} 分鐘就不用來啟動）" : ""));
             sb.AppendLine($"  黑名單 {_blacklist.Count} 個房間；最近 1 分鐘加入 {_joinTimes.Count(t => Now - t < 60f)} 次（上限 {RejoinPlanner.MaxJoinsPerMinute}）" +
                           (_noRejoin ? $"；不自動重新加入：{_noRejoinReason}" : ""));
             return sb.ToString();
@@ -129,7 +140,7 @@ namespace BongoCatChatLog
 
             if (now - _startedAt > RejoinPlanner.GiveUpAfter && _state != State.Joining)
             {
-                Stop($"放棄自動重新加入（已試 {RejoinPlanner.GiveUpAfter / 60f:0} 分鐘）", true);
+                GiveUp("");
                 return;
             }
 
@@ -177,6 +188,7 @@ namespace BongoCatChatLog
                 }
                 // 成員可能短暫讀不到；只增不減，換房間時才清空
                 foreach (var id in members) _originalMembers.Add(id);
+                _lastCacheAt = Now;
             }
             catch (Exception e) { DebugLog.Error($"快取房間成員失敗: {e.Message}"); }
         }
@@ -194,10 +206,13 @@ namespace BongoCatChatLog
                 NoRejoinReason = _noRejoinReason,
                 HasOriginal = _originalLobby != 0,
                 StateChange = stateChange,
+                OutOfLobbyAtServerDisconnect = _outOfLobbyAtServerDisconnect,
+                // 掉線時（SelfDisconnected）房間是剛剛才離開的；_lastCacheAt 最多落後 5 秒
+                OriginalAgeSeconds = _originalLobby == 0 ? 0f : Now - _lastCacheAt,
             };
             if (!RejoinPlanner.ShouldStart(trigger, ctx, out var reason))
             {
-                Log($"不啟動自動重新加入（{trigger}）：{reason}");
+                Log($"不啟動：{reason}（{trigger}）");
                 return false;
             }
             _state = State.WaitGame;
@@ -218,6 +233,23 @@ namespace BongoCatChatLog
             _seen.Clear();
         }
 
+        // 放棄、使用者取消、使用者自己離開等：原房間和原成員都不再使用
+        private void ClearOriginal(string why)
+        {
+            if (_originalLobby == 0 && _originalMembers.Count == 0) return;
+            Log($"清除原房間快取（{why}）：房間 {_originalLobby}、原成員 {_originalMembers.Count} 人");
+            _originalLobby = 0;
+            _originalMembers.Clear();
+            _originalKnownGone = false;
+            _lastCacheAt = -9999f;
+        }
+
+        private void GiveUp(string what)
+        {
+            Stop($"{what}放棄自動重新加入（已試 {RejoinPlanner.GiveUpAfter / 60f:0} 分鐘）", true);
+            ClearOriginal("放棄自動重新加入");
+        }
+
         public void Cancel()
         {
             if (_state == State.Idle) { Log("取消自動重新加入：目前沒有進行中"); return; }
@@ -231,6 +263,7 @@ namespace BongoCatChatLog
             _noRejoinReason = reason;
             if (_state != State.Idle) Stop($"停止自動重新加入：{reason}", true);
             else Log($"記下：{reason}（之後掉線不自動重新加入，直到下次進入房間）");
+            ClearOriginal(reason);
         }
 
         // ---------------- Steam 事件（SteamEvents 轉發） ----------------
@@ -244,7 +277,7 @@ namespace BongoCatChatLog
                 MarkNoRejoin($"被踢出或封鎖（{RejoinPlanner.Short(c)}）", id);
                 return;
             }
-            if (id != 0 && id != _originalLobby && _originalLobby == 0) _originalLobby = id;
+            if (id != 0 && id != _originalLobby && _originalLobby == 0) { _originalLobby = id; _lastCacheAt = Now; }
             if (_state != State.Idle) return;
             if (TryStart(RejoinTrigger.SelfDisconnected, c, id))
                 Say($"斷線：{_startReason}，先等遊戲自動重新加入（{RejoinPlanner.GameRetryWait:0} 秒）");
@@ -275,13 +308,24 @@ namespace BongoCatChatLog
             if (_state == State.Joining && lobby == _target) OnJoinResult(lobby, (EChatRoomEnterResponse)1, false);
         }
 
-        public void OnServersDisconnected() { /* 原房間的快取保留；恢復時再判斷 */ }
+        // 斷線當下就不在房間裡（而且 10 秒內沒有在房間裡更新過快取）→ 恢復時不啟動。
+        // 斷線的瞬間房間可能先一步變成無效，所以用「最近 10 秒還在房間裡」當作斷線時在房間裡。
+        public void OnServersDisconnected()
+        {
+            if (_serversDown) return; // 斷線期間可能收到多次，只看第一次
+            _serversDown = true;
+            ulong current = DebugLog.CurrentLobbyId();
+            _outOfLobbyAtServerDisconnect = current == 0 && Now - _lastCacheAt > 10f;
+            Log($"Steam 伺服器斷線，當下{(current != 0 ? $"在房間 {current} 裡" : _outOfLobbyAtServerDisconnect ? "不在房間裡" : $"剛離開房間 {_originalLobby}（{Now - _lastCacheAt:0} 秒前還在）")}");
+        }
 
         public void OnServersConnected()
         {
-            if (_state != State.Idle) return;
-            if (DebugLog.CurrentLobbyId() != 0) return;
-            if (TryStart(RejoinTrigger.ServersReconnected, 0, 0))
+            _serversDown = false;
+            bool started = _state == State.Idle && DebugLog.CurrentLobbyId() == 0
+                           && TryStart(RejoinTrigger.ServersReconnected, 0, 0); // 斷線時不在房間 → ShouldStart 擋下
+            _outOfLobbyAtServerDisconnect = false;
+            if (started)
                 Say($"Steam 伺服器恢復連線但不在房間裡，先等遊戲自動重新加入（{RejoinPlanner.GameRetryWait:0} 秒）");
         }
 
@@ -360,18 +404,25 @@ namespace BongoCatChatLog
         {
             _seen.Clear();
             _probe.Clear();
+            _looked.Clear();
             uint appId = 0;
             try { appId = SteamUtils.GetAppID().m_AppId; } catch { }
+            _appId = appId;
             foreach (ulong m in _originalMembers)
             {
                 try
                 {
+                    string name = m.ToString();
+                    try { var n = UserData.Get(m).Name; if (!string.IsNullOrEmpty(n)) name = n; } catch { }
+                    var looked = new Looked { Member = m, Name = name };
+                    _looked.Add(looked);
                     if (!SteamFriends.GetFriendGamePlayed(new CSteamID(m), out FriendGameInfo_t info)) continue;
                     ulong lobby = info.m_steamIDLobby.m_SteamID;
                     uint app = info.m_gameID.AppID().m_AppId;
+                    looked.HasGame = true;
+                    looked.Lobby = lobby;
+                    looked.AppId = app;
                     if (lobby == 0) continue;
-                    string name = m.ToString();
-                    try { var n = UserData.Get(m).Name; if (!string.IsNullOrEmpty(n)) name = n; } catch { }
                     _seen.Add(new MemberLobby { Member = m, MemberName = name, Lobby = lobby, AppId = app });
                     if (app == appId && lobby != _originalLobby && !_blacklist.Contains(lobby) && !_probe.ContainsKey(lobby) && _probe.Count < 8)
                         _probe[lobby] = null;
@@ -380,6 +431,7 @@ namespace BongoCatChatLog
             }
             if (_probe.Count == 0)
             {
+                LogLooked(false);
                 Backoff($"找不到原成員所在的房間（原成員 {_originalMembers.Count} 人，查到 {_seen.Count} 人在房間裡）", "再找一次");
                 return;
             }
@@ -392,6 +444,32 @@ namespace BongoCatChatLog
             _deadline = Now + 4f;
         }
 
+        // [REJOIN] 明細（只寫 Debug 紀錄檔）：每位原成員的 SteamID 後 6 碼、名字、房間、AppID 和這個房間的結果
+        private void LogLooked(bool probed)
+        {
+            int inLobby = _looked.Count(x => x.Lobby != 0);
+            Log($"查詢原成員：{_looked.Count} 人，{inLobby} 人在房間裡（本遊戲 AppID {_appId}；原房間 {_originalLobby}{(_originalKnownGone ? " 已不存在" : "")}）");
+            foreach (var x in _looked)
+            {
+                string id = (x.Member % 1000000).ToString("000000");
+                string where = x.HasGame ? $"lobby={x.Lobby} app={x.AppId}" : "沒有遊戲資訊";
+                Log($"  …{id} {x.Name}：{where} → {LookedResult(x, probed)}");
+            }
+        }
+
+        private string LookedResult(Looked x, bool probed)
+        {
+            if (!x.HasGame) return "沒在玩遊戲、離線或不是好友（查不到）";
+            if (x.Lobby == 0) return "在玩但不在房間裡";
+            if (x.AppId != _appId) return "別的遊戲";
+            if (_blacklist.Contains(x.Lobby)) return "黑名單";
+            if (x.Lobby == _originalLobby)
+                return _originalKnownGone ? "就是原房間（已不存在，排除）" : "就是原房間（沒有確認到不存在）";
+            if (!_probe.TryGetValue(x.Lobby, out var ok)) return "超過一輪查詢上限 8 個房間（未確認）";
+            if (!probed) return "查詢中";
+            return ok == true ? "可加入" : ok == false ? "不存在" : "沒有回應（4 秒，仍列入候選）";
+        }
+
         private void FinishProbe()
         {
             uint appId = 0;
@@ -399,6 +477,7 @@ namespace BongoCatChatLog
             var gone = new HashSet<ulong>(_blacklist);
             if (_originalKnownGone) gone.Add(_originalLobby);
             foreach (var kv in _probe) if (kv.Value == false) gone.Add(kv.Key);
+            LogLooked(true);
             var choice = RejoinPlanner.Choose(_originalMembers, _seen, appId, gone,
                 id => SteamMatchmaking.GetLobbyOwner(new CSteamID(id)).m_SteamID);
             if (choice == null)
@@ -478,7 +557,7 @@ namespace BongoCatChatLog
             float left = RejoinPlanner.GiveUpAfter - (Now - _startedAt);
             if (left <= 0)
             {
-                Stop($"{what}；放棄自動重新加入（已試 {RejoinPlanner.GiveUpAfter / 60f:0} 分鐘）", true);
+                GiveUp($"{what}；");
                 return;
             }
             delay = Math.Min(delay, left);

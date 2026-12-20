@@ -20,6 +20,8 @@ namespace BongoCatChatLog
         public string NoRejoinReason;
         public bool HasOriginal;      // 有快取到原本的房間
         public int StateChange;       // SelfDisconnected 時的 EChatMemberStateChange
+        public bool OutOfLobbyAtServerDisconnect; // ServersReconnected：Steam 斷線當下就不在房間裡
+        public float OriginalAgeSeconds;          // 原房間快取多久沒更新（= 離開房間多久）
     }
 
     // 原成員目前所在的房間（從好友的遊戲資訊讀到）
@@ -46,6 +48,7 @@ namespace BongoCatChatLog
         public const float GameRetryWait = 5f;      // 先等遊戲自己的 LastLobbyJoin
         public const float GiveUpAfter = 30 * 60f;  // 最多試 30 分鐘
         public const int MaxJoinsPerMinute = 3;
+        public const float OriginalStaleAfter = 10 * 60f; // 原房間快取超過 10 分鐘沒更新就過期
 
         // 是否要啟動自動重新加入；不啟動時 reason 說明原因
         public static bool ShouldStart(RejoinTrigger trigger, StartContext c, out string reason)
@@ -54,6 +57,10 @@ namespace BongoCatChatLog
             if (c.InLobby) { reason = "已經在房間裡"; return false; }
             if (c.NoRejoin) { reason = string.IsNullOrEmpty(c.NoRejoinReason) ? "自願離開" : c.NoRejoinReason; return false; }
             if (!c.HasOriginal) { reason = "沒有原本房間的資料"; return false; }
+            if (trigger == RejoinTrigger.ServersReconnected && c.OutOfLobbyAtServerDisconnect)
+            { reason = "斷線時不在房間裡"; return false; }
+            if (c.OriginalAgeSeconds > OriginalStaleAfter)
+            { reason = $"原房間快取已過期（{c.OriginalAgeSeconds / 60f:0} 分鐘沒更新，超過 {OriginalStaleAfter / 60f:0} 分鐘）"; return false; }
             if (trigger == RejoinTrigger.SelfDisconnected)
             {
                 if ((c.StateChange & (Kicked | Banned)) != 0) { reason = "被踢出或封鎖"; return false; }
