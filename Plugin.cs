@@ -143,7 +143,7 @@ namespace BongoCatChatLog
             _badgeOffsetX = Bind("UI", "BadgeOffsetX", 16, "未讀徽章的水平偏移（像素）。Cat：離貓右上角往右的距離（可為負數）；Corner：離畫面邊緣的距離");
             _badgeOffsetY = Bind("UI", "BadgeOffsetY", 16, "未讀徽章的垂直偏移（像素）。Cat：離貓右上角往上的距離（可為負數）；Corner：離畫面邊緣的距離");
             _maxMessages = Bind("Log", "MaxMessagesInMemory", 5000, "記憶體中最多保留幾則訊息（0 = 不限制）");
-            _writeToFile = Bind("Log", "WriteToFile", false, "同步寫入 BepInEx/logs/ChatHistory_yyyyMMdd.txt（[TEST] 假訊息不寫入）");
+            _writeToFile = Bind("Log", "WriteToFile", true, "同步寫入 BepInEx/logs/ChatHistory_yyyyMMdd.txt（[TEST] 假訊息不寫入）");
             _applyGameLanguageFilter = Bind("Log", "ApplyGameLanguageFilter", true, "遊戲設定開啟髒話過濾時，紀錄也套用同一個過濾");
             _mergeJoinSeconds = Bind("Log", "MergeJoinSeconds", 5f, new ConfigDescription("幾秒內連續出現多筆「加入房間」時只保留最後一筆（0 = 不合併）",
                 new AcceptableValueRange<float>(0f, 60f)));
