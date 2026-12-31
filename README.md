@@ -38,7 +38,7 @@ Steam 版《Bongo Cat》的 BepInEx 5 插件：把多人連線（Meowtiplayer）
 - 在最底部時自動跟隨新訊息；往上翻時暫停，捲回底部自動恢復（也可按按鈕切換）
 - 「複製全部」、「清空」；點一下單則訊息即複製該則（複製的是純文字，不含顏色標記）
 - 進出房間時插入分隔線；短時間內（預設 5 秒）連續出現多筆「加入房間」時只保留最後一筆
-- 可選：同步寫入 `BepInEx/logs/ChatHistory_yyyyMMdd.txt`
+- 聊天自動存檔到 `BepInEx/logs/ChatHistory_yyyyMMdd.txt`（預設開啟，可用 `WriteToFile = false` 關閉）
 - **斷線自動重新加入**（預設開啟，`[Network] AutoRejoin`）：自己斷線、遊戲重新加入失敗、Steam 伺服器斷線恢復後不在房間裡時啟動：
   1. 先等遊戲自己重新加入約 5 秒；成功就什麼都不做
   2. 原房間還在就重新加入原房間
@@ -155,7 +155,7 @@ dotnet build -c Release -p:GameDir="C:\Program Files (x86)\Steam\steamapps\commo
 | UI | BadgeCorner | TopRight | `Corner` 時的角落：`TopLeft`、`TopRight`、`BottomLeft`、`BottomRight` |
 | UI | BadgeOffsetX / BadgeOffsetY | 16 / 16 | `Cat`：離貓右上角往右／往上的距離（可為負數）；`Corner`：離畫面邊緣的距離（像素） |
 | Log | MaxMessagesInMemory | 5000 | 記憶體中最多保留幾則訊息（0 = 不限制） |
-| Log | WriteToFile | false | 同步寫入 `BepInEx\logs\ChatHistory_yyyyMMdd.txt` |
+| Log | WriteToFile | true | 同步寫入 `BepInEx\logs\ChatHistory_yyyyMMdd.txt`。舊版（預設 `false`）產生的設定檔會保留原值，升級後要自己改成 `true` |
 | Log | ApplyGameLanguageFilter | true | 遊戲設定開啟髒話過濾（Chat Language Filter）時，紀錄也套用同一個過濾 |
 | Log | MergeJoinSeconds | 5 | 幾秒內連續出現多筆「加入房間」時只保留最後一筆（0～60，0 = 不合併） |
 | Network | AutoRejoin | true | 非自願掉出房間時自動重新加入（見「功能」）。只會加入房間，不建房、不邀請、不送訊息 |
