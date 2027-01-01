@@ -45,6 +45,7 @@ namespace BongoCatChatLog
         private ConfigEntry<bool> _applyGameLanguageFilter;
         private ConfigEntry<int> _maxMessages;
         private ConfigEntry<float> _mergeJoinSeconds;
+        private ConfigEntry<float> _mergeRepeatSeconds;
         private ConfigEntry<bool> _debugEnabled;
         private ConfigEntry<bool> _autoRejoin;
 
@@ -57,7 +58,10 @@ namespace BongoCatChatLog
         private Action<CSteamID, string> _busCallback;
         private ulong _lastLobbyId;
         // 「加入房間」先不寫檔，等確定不會被下一筆合併掉（或逾時）才寫
-        private ChatEntry? _unwrittenJoin;
+        private ChatEntry _unwrittenJoin;
+        // 正在重複中的訊息：只計次，結束時才補寫一行起訖時間
+        private readonly RepeatMerger<ChatEntry> _repeats = new RepeatMerger<ChatEntry>();
+        private float _nextRepeatCheck;
         private int _unread;
         private readonly System.Random _rng = new System.Random();
 
@@ -82,21 +86,20 @@ namespace BongoCatChatLog
         private Rect _lastCatRect;
         private bool _catRectLogged;
 
-        private struct ChatEntry
+        private sealed class ChatEntry : RepeatRun
         {
-            public DateTime Time;
             public string Sender;
-            public ulong SenderId;
-            public string Text;
             public bool IsSystem;
             public bool IsOwn;
             public bool IsLobbyJoin;
-            public bool IsTest;      // [TEST] 假訊息：只顯示，不寫檔
             public bool IsSelfTest;  // 自動測試產生的訊息：測完移除
             public GameObject Line;  // 視窗裡對應的那一行
             // 純文字（複製、寫檔用）
             public override string ToString() =>
-                IsSystem ? $"[{Time:HH:mm:ss}] --- {Text} ---" : $"[{Time:HH:mm:ss}] {Sender}: {Text}";
+                IsSystem ? $"[{Time:HH:mm:ss}] --- {Text} ---"
+                         : $"[{ChatFormat.TimeRange(Time, LastTime, Count)}] {Sender}: {Text}{ChatFormat.RepeatSuffix(Count)}";
+
+            public string Rich => ChatFormat.Rich(Time, LastTime, Count, Sender, SenderId, Text, IsSystem, IsOwn);
         }
 
         private struct PendingOwn
@@ -147,6 +150,9 @@ namespace BongoCatChatLog
             _applyGameLanguageFilter = Bind("Log", "ApplyGameLanguageFilter", true, "遊戲設定開啟髒話過濾時，紀錄也套用同一個過濾");
             _mergeJoinSeconds = Bind("Log", "MergeJoinSeconds", 5f, new ConfigDescription("幾秒內連續出現多筆「加入房間」時只保留最後一筆（0 = 不合併）",
                 new AcceptableValueRange<float>(0f, 60f)));
+            _mergeRepeatSeconds = Bind("Log", "MergeRepeatSeconds", 300f, new ConfigDescription(
+                "同一個人重複說同一句話時合併成一行（起訖時間＋次數），檔案只在開始和結束時各寫一次。停了幾秒沒再出現就算結束（0 = 不合併）",
+                new AcceptableValueRange<float>(0f, 3600f)));
             _debugEnabled = Bind("Debug", "Enabled", false,
                 "開啟 Debug 工具：Ctrl+F10 面板（假訊息、診斷、自動測試、收集 log）與 BepInEx/logs/ChatLogDebug_yyyyMMdd.log");
 
@@ -254,11 +260,16 @@ namespace BongoCatChatLog
         // ---------------- 生命週期 ----------------
 
         // 關閉遊戲時只寫快取值，不讀 UI（Canvas 和面板可能已經先被銷毀）
-        private void OnApplicationQuit() => SaveOnExit("OnApplicationQuit");
+        private void OnApplicationQuit()
+        {
+            EndRepeats(_repeats.TakeAll());
+            SaveOnExit("OnApplicationQuit");
+        }
 
         private void OnDestroy()
         {
             FlushUnwrittenJoin();
+            EndRepeats(_repeats.TakeAll());
             SaveOnExit("OnDestroy");
             Unhook();
             SteamEvents.UnhookAll();
@@ -288,8 +299,14 @@ namespace BongoCatChatLog
             StartupClampTick();
             TrackLobbyChanges();
 
-            if (_unwrittenJoin.HasValue && (DateTime.Now - _unwrittenJoin.Value.Time).TotalSeconds > _mergeJoinSeconds.Value)
+            if (_unwrittenJoin != null && (DateTime.Now - _unwrittenJoin.Time).TotalSeconds > _mergeJoinSeconds.Value)
                 FlushUnwrittenJoin();
+
+            if (Time.unscaledTime >= _nextRepeatCheck)
+            {
+                _nextRepeatCheck = Time.unscaledTime + 1f;
+                EndRepeats(_repeats.TakeEnded(DateTime.Now, _mergeRepeatSeconds.Value));
+            }
 
             if (_toggleKey.Value.IsDown()) SetWindowVisible(!_window.Visible);
             if (_debugEnabled.Value && _debugPanel != null && DebugPanelKeyDown()) _debugPanel.Visible = !_debugPanel.Visible;
@@ -509,6 +526,7 @@ namespace BongoCatChatLog
                 _debugPanel.FakeOwn = () => AddFakeOwn();
                 _debugPanel.FakeStress = AddFakeStress;
                 _debugPanel.FakeJoins = AddFakeJoins;
+                _debugPanel.FakeRepeat = AddFakeRepeat;
                 _debugPanel.GetDiagnostics = BuildDiagnostics;
                 _debugPanel.CollectLogs = () => LogCollector.CollectAll(BuildDiagnostics(), Config.ConfigFilePath);
                 _debugPanel.RunSelfTest = StartSelfTest;
@@ -547,11 +565,20 @@ namespace BongoCatChatLog
             AddEntry(id, "[TEST] " + name, text ?? FakeTexts[_rng.Next(FakeTexts.Length)], true, true);
         }
 
+        private void AddFakeRepeat()
+        {
+            for (int i = 0; i < 5; i++) AddFakeOther("重複的測試訊息", 1);
+            DebugLog.Write("TEST", "加入 5 則相同的假訊息（應合併成 1 行）");
+        }
+
+        private int _stressBatch;
+
         private void AddFakeStress()
         {
+            _stressBatch++; // 每批文字不同，才不會和上一批合併
             for (int i = 0; i < 20; i++)
             {
-                string text = FakeTexts[i % FakeTexts.Length] + $"  (#{i + 1})";
+                string text = FakeTexts[i % FakeTexts.Length] + $"  (#{_stressBatch}-{i + 1})";
                 if (i % 5 == 4) AddFakeOwn(text); else AddFakeOther(text);
             }
             DebugLog.Write("TEST", "加入 20 則壓力測試假訊息");
@@ -759,6 +786,7 @@ namespace BongoCatChatLog
             catch { }
 
             if (current == _lastLobbyId) return;
+            EndRepeats(_repeats.TakeAll()); // 換房間或離開：先寫完這個房間的重複訊息
             if (current != 0)
             {
                 Append(new ChatEntry { Time = DateTime.Now, Text = $"加入房間 {current}", IsSystem = true, IsLobbyJoin = true });
@@ -791,7 +819,49 @@ namespace BongoCatChatLog
             {
                 try { text = Helper.StringHelp.ApplyLanguageFilter(text); } catch { }
             }
-            Append(new ChatEntry { Time = DateTime.Now, Sender = sender, SenderId = senderId, Text = text, IsOwn = isOwn, IsTest = isTest });
+
+            var now = DateTime.Now;
+            bool merge = _mergeRepeatSeconds.Value > 0;
+            if (merge)
+            {
+                EndRepeats(_repeats.TakeEnded(now, _mergeRepeatSeconds.Value));
+                var run = _repeats.Hit(senderId, text, isTest, now);
+                if (run != null) { ShowRepeat(run); return; }
+            }
+
+            var e = new ChatEntry { Time = now, Sender = sender, SenderId = senderId, Text = text, IsOwn = isOwn, IsTest = isTest };
+            Append(e);
+            if (merge) _repeats.Start(e);
+        }
+
+        // 重複的訊息只更新原本那一行，不寫檔、不增加未讀
+        private void ShowRepeat(ChatEntry e)
+        {
+            if (_window == null) return;
+            if (e.Line != null)
+            {
+                _window.UpdateLine(e.Line, e.Rich, e.ToString());
+                return;
+            }
+            // 那一行已經被清空，或超過視窗行數上限被移除 → 重新放到最下面
+            _entries.Remove(e);
+            AddToWindow(e);
+        }
+
+        // 重複結束：補寫一行起訖時間和次數（只出現一次的話，第一次就已經寫過）
+        private void EndRepeats(List<ChatEntry> ended)
+        {
+            foreach (var e in ended)
+                if (e.Count > 1) WriteToFile(e);
+        }
+
+        private void AddToWindow(ChatEntry e)
+        {
+            e.Line = _window?.AddLine(e.Rich, e.ToString());
+            _entries.Add(e);
+            int max = _maxMessages.Value;
+            if (max > 0 && _entries.Count > max) _entries.RemoveRange(0, _entries.Count - max);
+            UpdateTitle();
         }
 
         private void Append(ChatEntry e)
@@ -808,11 +878,7 @@ namespace BongoCatChatLog
             }
 
             e.IsSelfTest = e.IsTest && _selfTestRunning;
-            e.Line = _window?.AddLine(ChatFormat.Rich(e.Time, e.Sender, e.SenderId, e.Text, e.IsSystem, e.IsOwn), e.ToString());
-            _entries.Add(e);
-            int max = _maxMessages.Value;
-            if (max > 0 && _entries.Count > max) _entries.RemoveRange(0, _entries.Count - max);
-            UpdateTitle();
+            AddToWindow(e);
 
             // 視窗隱藏時收到聊天（不含系統訊息）→ 未讀徽章
             if (!e.IsSystem && _window != null && !_window.Visible)
@@ -830,8 +896,8 @@ namespace BongoCatChatLog
 
         private void FlushUnwrittenJoin()
         {
-            if (!_unwrittenJoin.HasValue) return;
-            var e = _unwrittenJoin.Value;
+            if (_unwrittenJoin == null) return;
+            var e = _unwrittenJoin;
             _unwrittenJoin = null;
             WriteToFile(e);
         }

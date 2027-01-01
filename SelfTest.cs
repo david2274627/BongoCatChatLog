@@ -124,6 +124,9 @@ namespace BongoCatChatLog
             Run(log, 8, "自動重新加入：選房間", TestRejoinChoose);
             Run(log, 9, "自動重新加入：啟動條件與重試間隔", TestRejoinStart);
 
+            // 10. 重複訊息合併
+            Run(log, 10, "重複訊息合併", TestRepeatMerge);
+
             // 收尾：移除測試訊息、還原視窗狀態
             int removed = RemoveSelfTestEntries();
             SetWindowVisible(visBefore, false);
@@ -151,6 +154,49 @@ namespace BongoCatChatLog
             try { ok = test(out detail); }
             catch (Exception e) { ok = false; detail = "例外：" + e.Message; }
             log.Add(n, name, ok, detail);
+        }
+
+        // ---- 10. 重複訊息合併 ----
+        private bool TestRepeatMerge(out string detail)
+        {
+            var fails = new List<string>();
+
+            // 純邏輯：用假時間測結束條件
+            var t0 = new DateTime(2026, 1, 1, 12, 0, 0);
+            RepeatMerger<RepeatRun> Merger(DateTime at)
+            {
+                var m = new RepeatMerger<RepeatRun>();
+                m.Start(new RepeatRun { Time = at, SenderId = 1, Text = "hi" });
+                return m;
+            }
+            var rm = Merger(t0);
+            if (rm.Hit(2, "hi", false, t0) != null) fails.Add("不同人被合併");
+            if (rm.Hit(1, "hi!", false, t0) != null) fails.Add("不同句子被合併");
+            if (rm.Hit(1, "hi", true, t0) != null) fails.Add("假訊息和真訊息被合併");
+            if (rm.TakeEnded(t0.AddSeconds(300), 300).Count != 0) fails.Add("剛好 300 秒就結束");
+            var run = rm.Hit(1, "hi", false, t0.AddSeconds(300));
+            if (run == null || run.Count != 2 || run.LastTime != t0.AddSeconds(300)) fails.Add("次數或結束時間不對");
+            if (rm.TakeEnded(t0.AddSeconds(600), 300).Count != 0) fails.Add("間隔應從最後一次算起");
+            if (rm.TakeEnded(t0.AddSeconds(601), 300).Count != 1 || rm.TakeAll().Count != 0) fails.Add("超過 300 秒沒有結束");
+            if (Merger(t0.Date.AddSeconds(-1)).TakeEnded(t0.Date, 300).Count != 1) fails.Add("跨日沒有結束");
+
+            // 視窗：中間有別人說話也照樣合併
+            if (_mergeRepeatSeconds.Value > 0)
+            {
+                int entries0 = _entries.Count, lines0 = _window.LineCount;
+                AddFakeOther("selftest repeat", 2);
+                var e = _entries[_entries.Count - 1];
+                AddFakeOther("selftest other", 3);
+                AddFakeOther("selftest repeat", 2);
+                AddFakeOther("selftest repeat", 2);
+                int de = _entries.Count - entries0, dl = _window.LineCount - lines0;
+                if (de != 2 || dl != 2) fails.Add($"entries +{de}、畫面 +{dl} 行（都應為 +2）");
+                if (e.Count != 3 || !LineText(e.Line).Contains("共 3 次") || !e.ToString().EndsWith("selftest repeat（共 3 次）", StringComparison.Ordinal))
+                    fails.Add($"次數 {e.Count}（應為 3），純文字「{e}」");
+            }
+
+            detail = fails.Count == 0 ? "同人同句合併、不同人／不同句不合併、停超過間隔和跨日會結束，畫面只佔一行並顯示次數" : string.Join("；", fails.ToArray());
+            return fails.Count == 0;
         }
 
         // ---- 8. 選房間（假資料）----
@@ -363,6 +409,7 @@ namespace BongoCatChatLog
                 n++;
             }
             _entries.RemoveAll(e => e.IsSelfTest);
+            _repeats.Take(e => e.IsSelfTest); // 不然 5 分鐘內再測一次會合併到已移除的行
             UpdateTitle();
             return n;
         }
