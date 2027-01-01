@@ -39,6 +39,14 @@ Steam 版《Bongo Cat》的 BepInEx 5 插件：把多人連線（Meowtiplayer）
 - 「複製全部」、「清空」；點一下單則訊息即複製該則（複製的是純文字，不含顏色標記）
 - 進出房間時插入分隔線；短時間內（預設 5 秒）連續出現多筆「加入房間」時只保留最後一筆
 - 聊天自動存檔到 `BepInEx/logs/ChatHistory_yyyyMMdd.txt`（預設開啟，可用 `WriteToFile = false` 關閉）
+- **合併重複訊息**：同一個人重複說同一句話時，視窗只佔一行，顯示起訖時間和次數（不增加未讀）；存檔只寫兩行，中間的重複只在記憶體計次，不寫檔：
+  ```
+  [03:10:05] 小明: 哈囉
+  [03:25:40] 小華: 早安
+  [03:10:05 ~ 05:42:18] 小明: 哈囉（共 8,120 次）
+  ```
+  - 同一句話停了 5 分鐘（`MergeRepeatSeconds`，0 = 不合併）、離開或更換房間、跨日、關閉遊戲時結束，並補寫起訖時間那一行；中間有別人說話也照樣合併
+  - 遊戲若當掉，正在重複的那一段只會留下第一行
 - **斷線自動重新加入**（預設開啟，`[Network] AutoRejoin`）：自己斷線、遊戲重新加入失敗、Steam 伺服器斷線恢復後不在房間裡時啟動：
   1. 先等遊戲自己重新加入約 5 秒；成功就什麼都不做
   2. 原房間還在就重新加入原房間
@@ -52,7 +60,7 @@ Steam 版《Bongo Cat》的 BepInEx 5 插件：把多人連線（Meowtiplayer）
   - `Ctrl+F10` 開關 Debug 面板，有三個分頁：
     - 「假訊息」：產生只存在本機的假訊息（名稱前面有 `[TEST]`，不會送到網路上，也不會寫進 ChatHistory）
     - 「診斷」：診斷資訊（含自動重新加入的狀態、下次重試時間、快取的原成員人數；離開房間後「最近一分鐘統計」顯示「不在房間裡」）、「複製診斷資訊」、「取消自動重新加入」、「收集所有 log」（把 Player.log、Player-prev.log、LogOutput.log、今天的 ChatLogDebug 和 ChatHistory、設定檔、診斷資訊複製到 `BepInEx/logs/collect_<時間>/`，只複製不上傳）
-    - 「自動測試」：按「全部執行」自動檢查假訊息、跳脫、加入房間合併、未讀、自動變淡、視窗拉回、設定儲存，以及自動重新加入的選房間和啟動條件（只用假資料，不會真的加入房間），共 9 項，測完自動移除測試訊息
+    - 「自動測試」：按「全部執行」自動檢查假訊息、跳脫、加入房間合併、未讀、自動變淡、視窗拉回、設定儲存，以及自動重新加入的選房間和啟動條件（只用假資料，不會真的加入房間）、重複訊息合併，共 10 項，測完自動移除測試訊息
   - 寫入 `BepInEx/logs/ChatLogDebug_yyyyMMdd.log`：
     - `[MSG]` 房間訊息的 Channel、發送者 SteamID、長度（聊天內容不記錄；點擊數 channel 2 只統計，其他 channel 每分鐘最多記 20 則）
     - `[STAT]` 每分鐘各 channel 的則數和 bytes
@@ -158,6 +166,7 @@ dotnet build -c Release -p:GameDir="C:\Program Files (x86)\Steam\steamapps\commo
 | Log | WriteToFile | true | 同步寫入 `BepInEx\logs\ChatHistory_yyyyMMdd.txt`。舊版（預設 `false`）產生的設定檔會保留原值，升級後要自己改成 `true` |
 | Log | ApplyGameLanguageFilter | true | 遊戲設定開啟髒話過濾（Chat Language Filter）時，紀錄也套用同一個過濾 |
 | Log | MergeJoinSeconds | 5 | 幾秒內連續出現多筆「加入房間」時只保留最後一筆（0～60，0 = 不合併） |
+| Log | MergeRepeatSeconds | 300 | 同一個人重複說同一句話時合併成一行；停了幾秒沒再出現就算結束（0～3600，0 = 不合併） |
 | Network | AutoRejoin | true | 非自願掉出房間時自動重新加入（見「功能」）。只會加入房間，不建房、不邀請、不送訊息 |
 | Debug | Enabled | false | 開啟 Debug 工具（`Ctrl+F10` 面板、`ChatLogDebug_yyyyMMdd.log`、收集 log、自動測試） |
 

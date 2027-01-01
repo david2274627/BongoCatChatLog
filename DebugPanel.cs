@@ -11,7 +11,7 @@ namespace BongoCatChatLog
 {
     internal class DebugPanel : MonoBehaviour
     {
-        public Action FakeOther, FakeOwn, FakeStress, FakeJoins;
+        public Action FakeOther, FakeOwn, FakeStress, FakeJoins, FakeRepeat;
         public Func<string> GetDiagnostics;
         public Func<string> CollectLogs;
         public Action<Action<string>> RunSelfTest; // 參數：進度回呼（目前的結果全文）
@@ -91,6 +91,7 @@ namespace BongoCatChatLog
             AddRowButton(_pageFake, "+1 則自己的訊息", () => FakeOwn?.Invoke());
             AddRowButton(_pageFake, "+20 則壓力測試", () => FakeStress?.Invoke());
             AddRowButton(_pageFake, "+加入房間 ×3（測試合併）", () => FakeJoins?.Invoke());
+            AddRowButton(_pageFake, "+5 則相同的訊息（測試合併）", () => FakeRepeat?.Invoke());
             var note = NewText("Note", _pageFake,
                 "假訊息只存在本機，名稱前面有 [TEST]，不會送到網路上，也不會寫進 ChatHistory。\n" +
                 "壓力測試包含很長的訊息和 <b>標記</b> 字串（應該原樣顯示）。",

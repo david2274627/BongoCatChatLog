@@ -331,8 +331,7 @@ namespace BongoCatChatLog
             // 點一下單則訊息就複製（純文字）
             var btn = t.gameObject.AddComponent<Button>();
             btn.transition = Selectable.Transition.None;
-            string copy = plainText;
-            btn.onClick.AddListener(() => { GUIUtility.systemCopyBuffer = copy; ShowStatus("已複製這則"); });
+            SetCopyText(btn, plainText);
 
             _lines.Add(t.gameObject);
             if (MaxLines > 0 && _lines.Count > MaxLines)
@@ -342,6 +341,19 @@ namespace BongoCatChatLog
                 _lines.RemoveRange(0, extra);
             }
             return t.gameObject;
+        }
+
+        private void SetCopyText(Button btn, string plainText)
+        {
+            btn.onClick.RemoveAllListeners();
+            btn.onClick.AddListener(() => { GUIUtility.systemCopyBuffer = plainText; ShowStatus("已複製這則"); });
+        }
+
+        // 更新既有的一行（重複訊息的起訖時間和次數）
+        public void UpdateLine(GameObject go, string richText, string plainText)
+        {
+            go.GetComponent<Text>().text = richText;
+            SetCopyText(go.GetComponent<Button>(), plainText);
         }
 
         // 移除指定的一行（自動測試結束後清掉測試訊息）

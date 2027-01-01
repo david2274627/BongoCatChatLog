@@ -38,12 +38,18 @@ namespace BongoCatChatLog
         public static string Escape(string s) =>
             string.IsNullOrEmpty(s) ? "" : s.Replace("<", "<<color=#00000000></color>");
 
-        public static string Rich(DateTime time, string sender, ulong senderId, string text, bool isSystem, bool isOwn)
+        public static string TimeRange(DateTime first, DateTime last, int count) =>
+            count > 1 ? $"{first:HH:mm:ss} ~ {last:HH:mm:ss}" : $"{first:HH:mm:ss}";
+
+        public static string RepeatSuffix(int count) => count > 1 ? $"（共 {count:N0} 次）" : "";
+
+        public static string Rich(DateTime time, DateTime lastTime, int count, string sender, ulong senderId, string text, bool isSystem, bool isOwn)
         {
-            string t = $"<color={TimeColor}>[{time:HH:mm:ss}]</color> ";
+            string t = $"<color={TimeColor}>[{TimeRange(time, lastTime, count)}]</color> ";
             if (isSystem) return t + $"<color={SystemColor}>--- {Escape(text)} ---</color>";
             string color = isOwn ? OwnColor : NameColor(senderId);
-            return t + $"<color={color}>{Escape(sender)}</color>: {Escape(text)}";
+            return t + $"<color={color}>{Escape(sender)}</color>: {Escape(text)}" +
+                   (count > 1 ? $"<color={TimeColor}>{RepeatSuffix(count)}</color>" : "");
         }
     }
 }

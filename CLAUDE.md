@@ -108,6 +108,9 @@ The game build is heavily stripped:
   forwarded to `DebugLog` and `AutoRejoin`. `NetPatches.cs`: prefixes/postfixes on the game's lobby flow (log, voluntary
   leave, user join, kick list). `AutoRejoin.cs`: rejoin state machine (`[REJOIN]` log + gray chat notices).
   `RejoinPlanner.cs`: pure decision functions (start conditions, room choice, backoff, rate limit) used by self tests 8-9.
+  `RepeatMerger.cs`: pure run tracking for repeated messages (self test 10). A repeat only bumps the count and updates
+  its window line; ChatHistory gets the first line at once and one `[start ~ end] ... （共 N 次）` line when the run ends
+  (gap > `MergeRepeatSeconds`, room change, midnight, quit). Never write to disk per repeat.
   `SelfTest.cs`: one-click self test (partial of Plugin). `ChatWindow.cs`: chat window, title-bar A-/A+/opacity
   slider, auto-fade (CanvasGroup), unread badge. `ChatFormat.cs`: name colors + escaping. `DebugPanel.cs`:
   Ctrl+F10 panel (fake / diagnostics / self test). `DebugLog.cs`: `ChatLogDebug_yyyyMMdd.log`, per-channel stats. `LogCollector.cs`: archives `Player-prev.log`, "collect all logs".
@@ -153,7 +156,7 @@ User's machine: game at `D:\Game\SteamLibrary\steamapps\common\BongoCat`, BepInE
 13. Hidden window + new chat -> badge "未讀 N" at the main cat's top-right; click badge or F9 opens and resets it.
 14. Mouse away 3 s -> window fades to 0.3; mouse back -> full opacity at once; FadeDelaySeconds = 0 disables.
 15. In a room: `ChatLogDebug` has `[MSG]` lines and a `[STAT]` line per minute; diagnostics "收到 N 則" grows.
-16. Debug panel "自動測試" -> "全部執行": all 9 pass, test messages removed afterwards.
+16. Debug panel "自動測試" -> "全部執行": all 10 pass, test messages removed afterwards.
 17. "收集所有 log" creates `BepInEx/logs/collect_<time>/` with the files listed in the README.
 18. Layout: change values, quit normally, check the cfg; restart and compare `[LAYOUT] 套用後的實際值` with the cfg.
 19. AutoRejoin: in a room, disable the network adapter ~30-60 s, re-enable -> `[REJOIN]` lines and gray notices;
@@ -164,3 +167,5 @@ User's machine: game at `D:\Game\SteamLibrary\steamapps\common\BongoCat`, BepInE
     Giving up, "取消自動重新加入" and the leave button clear the cached old room and members.
 22. `AutoRejoin = false`, restart, disconnect 60-90 s in a room -> no plugin join; diagnostics 「AutoRejoin：關閉」;
     `[REJOIN]` only 「不啟動：AutoRejoin 已關閉」.
+23. Same person repeats one sentence -> one window line with a growing count, unread does not grow; `ChatHistory` gets
+    one line at the start and one summary line 5 min after the last repeat, or on leaving the room / quitting.
